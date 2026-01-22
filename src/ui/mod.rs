@@ -224,7 +224,8 @@ fn render_session_list(frame: &mut Frame, app: &mut App, area: Rect) {
             items.push(ListItem::new(header_line));
         }
 
-        let is_selected = i == app.selected;
+        let is_selected = app.selected.as_ref()
+            .is_some_and(|sel| matches!(sel, crate::app::Selection::Pane(id) if id == &sp.pane.id));
         let is_current = app
             .current_pane
             .as_ref()
@@ -521,6 +522,108 @@ fn render_expanded_pane_content<'a>(
     items.push(ListItem::new(end_sep));
 }
 
+fn render_session_preview(frame: &mut Frame, app: &App, session_name: &str, area: Rect) {
+    use ratatui::layout::{Constraint, Direction, Layout};
+    use ratatui::widgets::{Block, Borders, Paragraph};
+
+    // Get cached panes data
+    let panes = match app.session_preview_cache.get(session_name) {
+        Some(data) => &data.panes,
+        None => {
+            // Not yet cached - show loading message
+            let block = Block::default()
+                .title("Loading...")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::DarkGray));
+            frame.render_widget(block, area);
+            return;
+        }
+    };
+
+    if panes.is_empty() {
+        let msg = Paragraph::new("  No panes in session")
+            .style(Style::default().fg(Color::DarkGray));
+        frame.render_widget(msg, area);
+        return;
+    }
+
+    // Calculate how many panes can fit horizontally
+    const MIN_WIDTH: u16 = 20;
+    let available_width = area.width.saturating_sub(2);
+    let pane_count = ((available_width / MIN_WIDTH) as usize).min(panes.len()).max(1);
+
+    // Create horizontal layout
+    let constraints = vec![Constraint::Ratio(1, pane_count as u32); pane_count];
+    let chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints(constraints)
+        .split(area);
+
+    // Render each pane
+    for (i, pane) in panes.iter().take(pane_count).enumerate() {
+        render_pane_box(frame, pane, chunks[i], area.height);
+    }
+
+    // Show "... +N more" if truncated
+    if panes.len() > pane_count {
+        let remaining = panes.len() - pane_count;
+        let msg = format!("... +{} more", remaining);
+        let msg_len = msg.len() as u16;
+        let x = area.right().saturating_sub(msg_len + 2);
+        let y = area.bottom().saturating_sub(1);
+
+        if x < area.right() && y < area.bottom() {
+            frame.render_widget(
+                Paragraph::new(msg).style(Style::default().fg(Color::DarkGray)),
+                Rect { x, y, width: msg_len, height: 1 }
+            );
+        }
+    }
+}
+
+fn render_pane_box(frame: &mut Frame, pane: &crate::app::PaneCapture, area: Rect, _preview_height: u16) {
+    use ratatui::widgets::{Block, Borders, Paragraph};
+
+    // Label: "window:pane (name)"
+    let label = format!("{}:{} ({})", pane.window_index, pane.pane_index, pane.window_name);
+
+    // Create bordered box
+    let block = Block::default()
+        .title(label)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    // Prepare content (trim + take last N lines)
+    let max_lines = inner.height as usize;
+    let lines = crate::tmux::Tmux::prepare_pane_content(&pane.content, max_lines);
+
+    // Render content bottom-aligned
+    if !lines.is_empty() {
+        let start_y = inner.bottom().saturating_sub(lines.len() as u16);
+
+        for (i, line) in lines.iter().enumerate() {
+            let y = start_y + i as u16;
+            if y >= inner.y && y < inner.bottom() {
+                // Truncate line if too wide
+                let max_width = inner.width as usize;
+                let display_line = if line.len() > max_width {
+                    &line[..max_width]
+                } else {
+                    line
+                };
+
+                let para = Paragraph::new(display_line);
+                frame.render_widget(
+                    para,
+                    Rect { x: inner.x, y, width: inner.width, height: 1 }
+                );
+            }
+        }
+    }
+}
+
 fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
     // Clear the entire preview area first to prevent stale content
     frame.render_widget(Clear, area);
@@ -553,6 +656,17 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
         width: area.width,
         height: area.height.saturating_sub(2),
     };
+
+    // Dispatch based on selection type
+    match &app.selected {
+        Some(crate::app::Selection::Session(session_name)) => {
+            render_session_preview(frame, app, session_name, content_area);
+            return;
+        }
+        Some(crate::app::Selection::Pane(_)) | None => {
+            // Fall through to single-pane preview
+        }
+    }
 
     let content = match &app.preview_content {
         Some(text) if !text.is_empty() => text,

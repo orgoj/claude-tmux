@@ -218,4 +218,78 @@ impl Tmux {
             Ok(Some(target))
         }
     }
+
+    /// Capture all panes in a session for multi-pane preview
+    pub fn capture_session_panes(session_name: &str) -> Result<Vec<crate::app::PaneCapture>> {
+        // List all panes in the session
+        let output = Command::new("tmux")
+            .args([
+                "list-panes",
+                "-t",
+                session_name,
+                "-F",
+                "#{pane_id}\t#{window_index}\t#{pane_index}\t#{window_name}",
+            ])
+            .output()
+            .context("Failed to list panes in session")?;
+
+        if !output.status.success() {
+            anyhow::bail!("Failed to list panes for session {}", session_name);
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut panes = Vec::new();
+
+        for line in stdout.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() >= 4 {
+                let pane_id = parts[0].to_string();
+                let window_index = parts[1].parse().unwrap_or(0);
+                let pane_index = parts[2].parse().unwrap_or(0);
+                let window_name = parts[3].to_string();
+
+                // Capture content for this pane
+                let content = Self::capture_pane_content(&pane_id)?;
+
+                panes.push(crate::app::PaneCapture {
+                    pane_id,
+                    window_index,
+                    pane_index,
+                    window_name,
+                    content,
+                });
+            }
+        }
+
+        Ok(panes)
+    }
+
+    /// Capture the full content of a pane (helper for session preview)
+    fn capture_pane_content(pane_id: &str) -> Result<String> {
+        let output = Command::new("tmux")
+            .args(["capture-pane", "-t", pane_id, "-p"])
+            .output()
+            .context("Failed to capture pane content")?;
+
+        if !output.status.success() {
+            anyhow::bail!("Failed to capture content for pane {}", pane_id);
+        }
+
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    }
+
+    /// Prepare pane content for display (trim trailing blanks, take last N lines)
+    pub fn prepare_pane_content(raw: &str, max_lines: usize) -> Vec<String> {
+        let lines: Vec<String> = raw.lines().map(String::from).collect();
+
+        // Trim trailing blank lines
+        let mut trimmed = lines;
+        while trimmed.last().map_or(false, |l| l.trim().is_empty()) {
+            trimmed.pop();
+        }
+
+        // Take last N lines
+        let start = trimmed.len().saturating_sub(max_lines);
+        trimmed[start..].to_vec()
+    }
 }

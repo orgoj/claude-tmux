@@ -1,0 +1,7 @@
+allow cargo build *
+
+allow ./scripts/reload-test.sh
+
+allow tmux capture-pane -t ct-test *
+allow tmux send-keys -t ct-test *
+allow tmux display-message -t ct-test *

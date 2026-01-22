@@ -23,6 +23,32 @@ use crate::tmux::Tmux;
 // Re-export types that are part of the public API
 pub use mode::{CreatePullRequestField, Mode, NewSessionField, NewWorktreeField, SessionAction};
 
+/// Selection type for navigable items (sessions or panes)
+#[derive(Debug, Clone, PartialEq)]
+pub enum Selection {
+    /// A session header is selected
+    Session(String),
+    /// A pane is selected
+    Pane(String),
+}
+
+/// Data captured from a single pane for session preview
+#[derive(Debug, Clone)]
+pub struct PaneCapture {
+    pub pane_id: String,
+    pub window_index: usize,
+    pub pane_index: usize,
+    pub window_name: String,
+    pub content: String,
+}
+
+/// Cached preview data for a session (all panes)
+#[derive(Debug, Clone)]
+pub struct SessionPreviewData {
+    pub panes: Vec<PaneCapture>,
+    pub captured_at: std::time::Instant,
+}
+
 // Use helpers internally
 use helpers::{default_worktree_path, expand_path, sanitize_for_session_name};
 
@@ -58,8 +84,8 @@ pub enum LoadingMessage {
 pub struct App {
     /// All tmux sessions with their panes
     pub sessions: Vec<Session>,
-    /// Currently selected pane index (flat index across all visible panes)
-    pub selected: usize,
+    /// Currently selected item (session header or pane)
+    pub selected: Option<Selection>,
     /// Current UI mode
     pub mode: Mode,
     /// Whether the app should quit
@@ -90,6 +116,8 @@ pub struct App {
     pub loading_state: LoadingState,
     /// Receiver for background loading messages
     pub loading_receiver: Option<Receiver<LoadingMessage>>,
+    /// Cached session preview data (multi-pane previews)
+    pub session_preview_cache: std::collections::HashMap<String, SessionPreviewData>,
 }
 
 impl App {
@@ -108,7 +136,7 @@ impl App {
 
         let mut app = Self {
             sessions,
-            selected: 0,
+            selected: None,
             mode: Mode::Normal,
             should_quit: false,
             current_pane,
@@ -124,6 +152,7 @@ impl App {
             scroll_state: ScrollState::new(),
             loading_state: LoadingState::Complete,
             loading_receiver: None,
+            session_preview_cache: std::collections::HashMap::new(),
         };
 
         app.update_preview();
@@ -140,7 +169,7 @@ impl App {
 
         Ok(Self {
             sessions: Vec::new(),
-            selected: 0,
+            selected: None,
             mode: Mode::Normal,
             should_quit: false,
             current_pane,
@@ -156,6 +185,7 @@ impl App {
             scroll_state: ScrollState::new(),
             loading_state: LoadingState::NotStarted,
             loading_receiver: None,
+            session_preview_cache: std::collections::HashMap::new(),
         })
     }
 
@@ -267,9 +297,23 @@ impl App {
         self.loading_state != LoadingState::Complete
     }
 
-    /// Update the preview content for the currently selected pane
+    /// Update the preview content for the currently selected pane or session
     pub fn update_preview(&mut self) {
         const PREVIEW_LINES: usize = 15;
+
+        match &self.selected {
+            Some(Selection::Session(session_name)) => {
+                // For session selection, populate the cache if needed
+                let session_name = session_name.clone();
+                self.get_or_capture_session_panes(&session_name);
+                // Clear preview_content since session preview uses different rendering
+                self.preview_content = None;
+                return;
+            }
+            Some(Selection::Pane(_)) | None => {
+                // Fall through to pane preview logic
+            }
+        }
 
         // Check if selected pane is the current pane (where we're running)
         let is_current = self.current_pane.as_ref().is_some_and(|current| {
@@ -290,6 +334,51 @@ impl App {
             // Don't strip empty lines - preserve visual layout for preview
             Tmux::capture_pane(&id, PREVIEW_LINES, false).ok()
         });
+    }
+
+    /// Get or capture session panes for preview (with caching)
+    pub fn get_or_capture_session_panes(&mut self, session_name: &str) {
+        use std::time::Instant;
+
+        // Check if already cached
+        if self.session_preview_cache.contains_key(session_name) {
+            return;
+        }
+
+        // Capture panes
+        match Tmux::capture_session_panes(session_name) {
+            Ok(panes) => {
+                self.session_preview_cache.insert(
+                    session_name.to_string(),
+                    SessionPreviewData {
+                        panes,
+                        captured_at: Instant::now(),
+                    },
+                );
+            }
+            Err(e) => {
+                // Log error but don't crash
+                eprintln!("Failed to capture session {}: {}", session_name, e);
+                // Insert empty cache entry to avoid repeated failures
+                self.session_preview_cache.insert(
+                    session_name.to_string(),
+                    SessionPreviewData {
+                        panes: vec![],
+                        captured_at: Instant::now(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Clear session preview cache for a specific session
+    pub fn clear_session_cache(&mut self, session_name: &str) {
+        self.session_preview_cache.remove(session_name);
+    }
+
+    /// Clear all session preview caches
+    pub fn clear_all_session_caches(&mut self) {
+        self.session_preview_cache.clear();
     }
 
     /// Clear any displayed messages
@@ -313,8 +402,10 @@ impl App {
                 self.sessions = sessions;
                 // Ensure selected index is still valid
                 let pane_count = self.visible_panes().len();
-                if self.selected >= pane_count && pane_count > 0 {
-                    self.selected = pane_count - 1;
+                if let Some(idx) = self.selected_index() {
+                    if idx >= pane_count && pane_count > 0 {
+                        self.selected = self.index_to_selection(pane_count - 1);
+                    }
                 }
                 self.update_preview();
                 true
@@ -360,17 +451,53 @@ impl App {
         result
     }
 
+    /// Get flat index from Selection (temporary bridge for migration)
+    fn selection_to_index(&self, selection: &Selection) -> Option<usize> {
+        match selection {
+            Selection::Pane(pane_id) => {
+                let visible = self.visible_panes();
+                visible.iter().position(|sp| sp.pane.id == *pane_id)
+            }
+            Selection::Session(_) => {
+                // Sessions don't map to pane indices yet
+                None
+            }
+        }
+    }
+
+    /// Get Selection from flat index (temporary bridge for migration)
+    fn index_to_selection(&self, index: usize) -> Option<Selection> {
+        let visible = self.visible_panes();
+        visible.get(index).map(|sp| Selection::Pane(sp.pane.id.clone()))
+    }
+
+    /// Get currently selected flat index (temporary bridge)
+    fn selected_index(&self) -> Option<usize> {
+        self.selected.as_ref().and_then(|sel| self.selection_to_index(sel))
+    }
+
     /// Get the currently selected pane with its session context
     pub fn selected_pane(&self) -> Option<SelectedPane<'_>> {
-        let visible = self.visible_panes();
-        visible.into_iter().nth(self.selected)
+        match &self.selected {
+            Some(Selection::Pane(pane_id)) => {
+                let visible = self.visible_panes();
+                visible.into_iter().find(|sp| sp.pane.id == *pane_id)
+            }
+            Some(Selection::Session(_)) => None,
+            None => None,
+        }
     }
 
     /// Move selection up
     pub fn select_prev(&mut self) {
         let count = self.visible_panes().len();
-        if count > 0 && self.selected > 0 {
-            self.selected -= 1;
+        if count == 0 {
+            return;
+        }
+
+        let current_idx = self.selected_index().unwrap_or(0);
+        if current_idx > 0 {
+            self.selected = self.index_to_selection(current_idx - 1);
             self.update_preview();
         }
     }
@@ -378,8 +505,13 @@ impl App {
     /// Move selection down
     pub fn select_next(&mut self) {
         let count = self.visible_panes().len();
-        if count > 0 && self.selected < count - 1 {
-            self.selected += 1;
+        if count == 0 {
+            return;
+        }
+
+        let current_idx = self.selected_index().unwrap_or(0);
+        if current_idx < count - 1 {
+            self.selected = self.index_to_selection(current_idx + 1);
             self.update_preview();
         }
     }
@@ -404,7 +536,7 @@ impl App {
     pub fn toggle_ai_only_filter(&mut self) {
         self.show_ai_only = !self.show_ai_only;
         // Reset selection when filter changes
-        self.selected = 0;
+        self.selected = self.index_to_selection(0);
         self.update_preview();
     }
 
@@ -1188,7 +1320,7 @@ impl App {
     pub fn apply_filter(&mut self) {
         if let Mode::Filter { ref input } = self.mode {
             self.filter = input.clone();
-            self.selected = 0; // Reset selection when filter changes
+            self.selected = self.index_to_selection(0); // Reset selection when filter changes
         }
         self.mode = Mode::Normal;
         self.update_preview();
@@ -1197,7 +1329,7 @@ impl App {
     /// Clear the filter
     pub fn clear_filter(&mut self) {
         self.filter.clear();
-        self.selected = 0;
+        self.selected = self.index_to_selection(0);
     }
 
     /// Show help
@@ -1497,10 +1629,12 @@ impl App {
             return 0;
         }
 
+        let selected_idx = self.selected_index().unwrap_or(0);
+
         match self.mode {
             Mode::ActionMenu => {
                 // Count items before selected pane (1 row each)
-                let mut index = self.selected;
+                let mut index = selected_idx;
 
                 // Add 1 for the selected pane row itself
                 index += 1;
@@ -1531,7 +1665,7 @@ impl App {
             }
             _ => {
                 // In non-ActionMenu modes, just the pane index
-                self.selected
+                selected_idx
             }
         }
     }
