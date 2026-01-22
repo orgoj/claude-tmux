@@ -5,14 +5,35 @@ use std::process::Command;
 use anyhow::{Context, Result};
 
 use crate::detection::detect_tool;
-use crate::session::{Pane, Session};
+use crate::session::{Pane, Session, Window};
+
+/// Options for fetching the tmux session tree
+#[derive(Debug, Clone)]
+pub struct FetchOptions {
+    /// Whether to detect AI tools in panes
+    pub include_tool_detection: bool,
+    /// Number of lines to capture for tool detection (ignored if include_tool_detection is false)
+    pub tool_detection_lines: usize,
+}
+
+impl Default for FetchOptions {
+    fn default() -> Self {
+        Self {
+            include_tool_detection: true,
+            tool_detection_lines: 15,
+        }
+    }
+}
 
 /// Wrapper for tmux command execution
 pub struct Tmux;
 
 impl Tmux {
-    /// List all tmux sessions with their panes
-    pub fn list_sessions() -> Result<Vec<Session>> {
+    /// Fetch the complete tmux session tree with configurable options
+    ///
+    /// This is the single source of truth for fetching session data.
+    /// All other methods should use this internally.
+    pub fn fetch_tree(options: FetchOptions) -> Result<Vec<Session>> {
         let output = Command::new("tmux")
             .args([
                 "list-panes",
@@ -32,7 +53,10 @@ impl Tmux {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut sessions_map: HashMap<String, (bool, Vec<Pane>)> = HashMap::new();
+        // Nested structure: session -> (attached, windows_map)
+        // where windows_map: window_index -> (window_name, Vec<Pane>)
+        type WindowsMap = HashMap<usize, (String, Vec<Pane>)>;
+        let mut sessions_map: HashMap<String, (bool, WindowsMap)> = HashMap::new();
 
         for line in stdout.lines() {
             let parts: Vec<&str> = line.split('\t').collect();
@@ -45,41 +69,66 @@ impl Tmux {
                 let window_index: usize = parts[5].parse().unwrap_or(0);
                 let window_name = parts[6].to_string();
 
-                // Detect AI tool from pane content
-                let detected_tool = Self::capture_pane(&pane_id, 15, true)
-                    .ok()
-                    .and_then(|content| detect_tool(&content));
+                // Conditionally detect AI tool from pane content
+                let detected_tool = if options.include_tool_detection {
+                    Self::capture_pane(&pane_id, options.tool_detection_lines, true)
+                        .ok()
+                        .and_then(|content| detect_tool(&content))
+                } else {
+                    None
+                };
 
                 let pane = Pane {
                     id: pane_id,
                     pane_index,
                     window_index,
-                    window_name,
+                    window_name: window_name.clone(),
                     current_path,
                     detected_tool,
                     git_context: None,
+                    content: None,
                 };
 
-                sessions_map
+                // Get or create session entry
+                let session_entry = sessions_map
                     .entry(session_name)
-                    .or_insert_with(|| (attached, Vec::new()))
-                    .1
-                    .push(pane);
+                    .or_insert_with(|| (attached, HashMap::new()));
+
+                // Get or create window entry within session
+                let window_entry = session_entry.1
+                    .entry(window_index)
+                    .or_insert_with(|| (window_name, Vec::new()));
+
+                // Add pane to window
+                window_entry.1.push(pane);
             }
         }
 
+        // Convert nested HashMap to Vec<Session> with Vec<Window>
         let mut sessions: Vec<Session> = sessions_map
             .into_iter()
-            .map(|(name, (attached, mut panes))| {
-                panes.sort_by(|a, b| {
-                    a.window_index
-                        .cmp(&b.window_index)
-                        .then_with(|| a.pane_index.cmp(&b.pane_index))
-                });
+            .map(|(name, (attached, windows_map))| {
+                // Convert HashMap<window_index, (window_name, Vec<Pane>)> to Vec<Window>
+                let mut windows: Vec<Window> = windows_map
+                    .into_iter()
+                    .map(|(index, (window_name, mut panes))| {
+                        // Sort panes within window by pane_index
+                        panes.sort_by_key(|p| p.pane_index);
+                        Window {
+                            index,
+                            name: window_name,
+                            panes,
+                        }
+                    })
+                    .collect();
+
+                // Sort windows by index
+                windows.sort_by_key(|w| w.index);
+
                 Session {
                     name,
                     attached,
-                    panes,
+                    windows,
                 }
             })
             .collect();
@@ -91,6 +140,13 @@ impl Tmux {
         });
 
         Ok(sessions)
+    }
+
+    /// List all tmux sessions with their panes (with default options)
+    ///
+    /// This is a convenience wrapper around fetch_tree() with default options.
+    pub fn list_sessions() -> Result<Vec<Session>> {
+        Self::fetch_tree(FetchOptions::default())
     }
 
     /// Capture the last N lines of a pane's content
@@ -220,7 +276,7 @@ impl Tmux {
     }
 
     /// Capture all panes in a session for multi-pane preview
-    pub fn capture_session_panes(session_name: &str) -> Result<Vec<crate::app::PaneCapture>> {
+    pub fn capture_session_panes(session_name: &str) -> Result<Vec<Pane>> {
         // List all windows in the session (not just panes in active window!)
         // list-panes -t session returns only active window panes
         // list-windows -t session returns all windows with their main pane IDs
@@ -230,7 +286,7 @@ impl Tmux {
                 "-t",
                 session_name,
                 "-F",
-                "#{window_index}\t#{window_name}\t#{pane_id}",
+                "#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_current_path}",
             ])
             .output()
             .context("Failed to list windows in session")?;
@@ -244,20 +300,24 @@ impl Tmux {
 
         for line in stdout.lines() {
             let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 3 {
+            if parts.len() >= 4 {
                 let window_index = parts[0].parse().unwrap_or(0);
                 let window_name = parts[1].to_string();
                 let pane_id = parts[2].to_string();
+                let current_path = PathBuf::from(parts[3]);
 
                 // Capture content for this window's main pane
                 let content = Self::capture_pane(&pane_id, usize::MAX, false)?;
 
-                panes.push(crate::app::PaneCapture {
-                    pane_id,
-                    window_index,
+                panes.push(Pane {
+                    id: pane_id,
                     pane_index: 0, // Main pane of each window
+                    window_index,
                     window_name,
-                    content,
+                    current_path,
+                    detected_tool: None, // Not needed for session preview
+                    git_context: None,   // Not needed for session preview
+                    content: Some(content),
                 });
             }
         }

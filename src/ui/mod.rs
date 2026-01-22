@@ -599,7 +599,7 @@ fn render_session_preview(frame: &mut Frame, app: &App, session_name: &str, area
     }
 }
 
-fn render_pane_box(frame: &mut Frame, pane: &crate::app::PaneCapture, area: Rect, _preview_height: u16) {
+fn render_pane_box(frame: &mut Frame, pane: &crate::session::Pane, area: Rect, _preview_height: u16) {
     use ratatui::widgets::{Block, Borders, Paragraph};
 
     // Label: "window:pane (name)"
@@ -615,7 +615,8 @@ fn render_pane_box(frame: &mut Frame, pane: &crate::app::PaneCapture, area: Rect
 
     // Prepare content (trim + take last N lines)
     let max_lines = inner.height as usize;
-    let lines = crate::tmux::Tmux::prepare_pane_content(&pane.content, max_lines);
+    let content = pane.content.as_deref().unwrap_or("");
+    let lines = crate::tmux::Tmux::prepare_pane_content(content, max_lines);
 
     // Render content bottom-aligned
     if !lines.is_empty() {

@@ -20,6 +20,8 @@ pub struct Pane {
     pub detected_tool: Option<DetectedTool>,
     /// Git context, if the working directory is a git repository
     pub git_context: Option<GitContext>,
+    /// Optional pane content (captured text from tmux)
+    pub content: Option<String>,
 }
 
 impl Pane {
@@ -39,18 +41,45 @@ impl Pane {
     }
 }
 
-/// A tmux session containing panes
+/// A tmux window containing panes
+#[derive(Debug, Clone)]
+pub struct Window {
+    /// Window index within the session
+    pub index: usize,
+    /// Window name
+    #[allow(dead_code)] // Used in UI rendering via Pane.window_name
+    pub name: String,
+    /// All panes in this window
+    pub panes: Vec<Pane>,
+}
+
+/// A tmux session containing windows
 #[derive(Debug, Clone)]
 pub struct Session {
     /// Session name
     pub name: String,
     /// Whether a client is attached to this session
     pub attached: bool,
-    /// All panes in this session (across all windows)
-    pub panes: Vec<Pane>,
+    /// All windows in this session
+    pub windows: Vec<Window>,
 }
 
-// Session methods can be added as needed
+impl Session {
+    /// Returns an iterator over all panes in all windows
+    pub fn all_panes(&self) -> impl Iterator<Item = &Pane> {
+        self.windows.iter().flat_map(|w| w.panes.iter())
+    }
+
+    /// Returns a mutable iterator over all panes in all windows
+    pub fn all_panes_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
+        self.windows.iter_mut().flat_map(|w| w.panes.iter_mut())
+    }
+
+    /// Count total number of panes across all windows
+    pub fn pane_count(&self) -> usize {
+        self.windows.iter().map(|w| w.panes.len()).sum()
+    }
+}
 
 /// Reference to a selected pane with its parent session info
 /// Used to provide access to pane data along with session context

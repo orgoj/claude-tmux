@@ -140,16 +140,24 @@ Claude Code status is detected by analyzing pane content patterns:
 pub struct Session {
     pub name: String,
     pub attached: bool,
+    pub windows: Vec<Window>,  // Proper hierarchy
+}
+
+pub struct Window {
+    pub index: usize,
+    pub name: String,
     pub panes: Vec<Pane>,
 }
 
 pub struct Pane {
     pub id: String,
-    pub window_index: usize,
     pub pane_index: usize,
+    pub window_index: usize,
+    pub window_name: String,
     pub current_path: PathBuf,
     pub detected_tool: Option<DetectedTool>,
     pub git_context: Option<GitContext>,
+    pub content: Option<String>,  // Cached content
 }
 ```
 
@@ -158,6 +166,8 @@ pub struct Pane {
 - **Fast startup**: UI appears in ~50-100ms
 - **Background loading**: Session list loads first, git context loads progressively
 - **Batch tmux commands**: Single `list-panes -a` call for all data
+- **Content caching**: Pane content cached to prevent redundant captures
+- **Request deduplication**: 500ms throttling prevents duplicate refresh calls
 
 ## Project Structure
 

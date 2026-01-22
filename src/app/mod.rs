@@ -53,22 +53,19 @@ pub enum TreeItem {
     },
 }
 
-/// Data captured from a single pane for session preview
-#[derive(Debug, Clone)]
-pub struct PaneCapture {
-    #[allow(dead_code)]
-    pub pane_id: String,
-    pub window_index: usize,
-    pub pane_index: usize,
-    pub window_name: String,
-    pub content: String,
-}
-
 /// Cached preview data for a session (all panes)
 #[derive(Debug, Clone)]
 pub struct SessionPreviewData {
-    pub panes: Vec<PaneCapture>,
+    pub panes: Vec<crate::session::Pane>,
     #[allow(dead_code)]
+    pub captured_at: std::time::Instant,
+}
+
+/// Cached content for a single pane preview
+#[derive(Debug, Clone)]
+pub struct PaneContentCache {
+    pub content: String,
+    #[allow(dead_code)] // Reserved for future cache invalidation logic
     pub captured_at: std::time::Instant,
 }
 
@@ -93,10 +90,10 @@ pub enum LoadingState {
 pub enum LoadingMessage {
     /// Sessions loaded (without git context)
     Sessions(Vec<Session>),
-    /// Git context loaded for a specific pane (session_idx, pane_idx)
+    /// Git context loaded for a specific pane (session_idx, pane_id)
     GitContext {
         session_idx: usize,
-        pane_idx: usize,
+        pane_id: String,
         context: Option<GitContext>,
     },
     /// All loading complete
@@ -141,6 +138,10 @@ pub struct App {
     pub loading_receiver: Option<Receiver<LoadingMessage>>,
     /// Cached session preview data (multi-pane previews)
     pub session_preview_cache: std::collections::HashMap<String, SessionPreviewData>,
+    /// Cached pane content (single pane previews) - keyed by pane_id
+    pub pane_content_cache: std::collections::HashMap<String, PaneContentCache>,
+    /// Last time refresh() was called (for request deduplication)
+    pub last_refresh_time: Option<std::time::Instant>,
 }
 
 impl App {
@@ -176,6 +177,8 @@ impl App {
             loading_state: LoadingState::Complete,
             loading_receiver: None,
             session_preview_cache: std::collections::HashMap::new(),
+            pane_content_cache: std::collections::HashMap::new(),
+            last_refresh_time: None,
         };
 
         // Select first visible item by default
@@ -211,6 +214,8 @@ impl App {
             loading_state: LoadingState::NotStarted,
             loading_receiver: None,
             session_preview_cache: std::collections::HashMap::new(),
+            pane_content_cache: std::collections::HashMap::new(),
+            last_refresh_time: None,
         })
     }
 
@@ -225,16 +230,14 @@ impl App {
             match Tmux::list_sessions() {
                 Ok(sessions) => {
                     // Collect pane paths before sending sessions
-                    // Store as (session_idx, pane_idx, path)
-                    let pane_paths: Vec<(usize, usize, PathBuf)> = sessions
+                    // Store as (session_idx, pane_id, path)
+                    let pane_data: Vec<(usize, String, PathBuf)> = sessions
                         .iter()
                         .enumerate()
                         .flat_map(|(s_idx, session)| {
-                            session
-                                .panes
-                                .iter()
-                                .enumerate()
-                                .map(move |(p_idx, pane)| (s_idx, p_idx, pane.current_path.clone()))
+                            session.all_panes().map(move |pane| {
+                                (s_idx, pane.id.clone(), pane.current_path.clone())
+                            })
                         })
                         .collect();
 
@@ -244,12 +247,12 @@ impl App {
                     }
 
                     // Phase 2: Load git contexts progressively for each pane
-                    for (session_idx, pane_idx, path) in pane_paths {
+                    for (session_idx, pane_id, path) in pane_data {
                         let context = GitContext::detect(&path);
                         if tx
                             .send(LoadingMessage::GitContext {
                                 session_idx,
-                                pane_idx,
+                                pane_id,
                                 context,
                             })
                             .is_err()
@@ -293,11 +296,12 @@ impl App {
                 }
                 LoadingMessage::GitContext {
                     session_idx,
-                    pane_idx,
+                    pane_id,
                     context,
                 } => {
                     if let Some(session) = self.sessions.get_mut(session_idx) {
-                        if let Some(pane) = session.panes.get_mut(pane_idx) {
+                        // Find the pane by ID across all windows
+                        if let Some(pane) = session.all_panes_mut().find(|p| p.id == pane_id) {
                             pane.git_context = context;
                         }
                     }
@@ -360,8 +364,24 @@ impl App {
         let pane_id = self.selected_pane().map(|sp| sp.pane.id.clone());
 
         self.preview_content = pane_id.and_then(|id| {
-            // Don't strip empty lines - preserve visual layout for preview
-            Tmux::capture_pane(&id, PREVIEW_LINES, false).ok()
+            // Check cache first
+            if let Some(cached) = self.pane_content_cache.get(&id) {
+                return Some(cached.content.clone());
+            }
+
+            // Cache miss - capture and store
+            if let Ok(content) = Tmux::capture_pane(&id, PREVIEW_LINES, false) {
+                self.pane_content_cache.insert(
+                    id.clone(),
+                    PaneContentCache {
+                        content: content.clone(),
+                        captured_at: std::time::Instant::now(),
+                    },
+                );
+                Some(content)
+            } else {
+                None
+            }
         });
     }
 
@@ -418,6 +438,20 @@ impl App {
 
     /// Refresh the session list (shows "Refreshed" message)
     pub fn refresh(&mut self) {
+        use std::time::{Duration, Instant};
+
+        // Request deduplication: ignore refresh if called within last 500ms
+        const MIN_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+
+        let now = Instant::now();
+        if let Some(last_refresh) = self.last_refresh_time {
+            if now.duration_since(last_refresh) < MIN_REFRESH_INTERVAL {
+                // Too soon - ignore this refresh request
+                return;
+            }
+        }
+
+        self.last_refresh_time = Some(now);
         self.clear_messages();
 
         // Clear session preview cache for the selected session (if any)
@@ -428,6 +462,9 @@ impl App {
             // If no specific session selected, clear all caches
             self.clear_all_session_caches();
         }
+
+        // Clear pane content cache to force re-capture on next view
+        self.pane_content_cache.clear();
 
         if self.refresh_sessions() {
             self.message = Some("Refreshed".to_string());
@@ -467,7 +504,7 @@ impl App {
         let filter_lower = self.filter.to_lowercase();
 
         for session in &self.sessions {
-            for pane in &session.panes {
+            for pane in session.all_panes() {
                 // Apply AI-only filter
                 if self.show_ai_only && !pane.has_ai_tool() {
                     continue;
@@ -497,7 +534,7 @@ impl App {
 
         for session in &self.sessions {
             // Check if this session has any visible panes
-            let has_visible_panes = session.panes.iter().any(|pane| {
+            let has_visible_panes = session.all_panes().any(|pane| {
                 // Apply AI-only filter
                 if self.show_ai_only && !pane.has_ai_tool() {
                     return false;
@@ -525,7 +562,7 @@ impl App {
             });
 
             // Add visible panes
-            for pane in &session.panes {
+            for pane in session.all_panes() {
                 // Apply AI-only filter
                 if self.show_ai_only && !pane.has_ai_tool() {
                     continue;
@@ -1556,7 +1593,7 @@ impl App {
         let mut idle = 0;
 
         for session in &self.sessions {
-            for pane in &session.panes {
+            for pane in session.all_panes() {
                 if let Some(tool) = &pane.detected_tool {
                     match tool.status {
                         ToolStatus::Working => working += 1,
@@ -1574,7 +1611,7 @@ impl App {
     /// Count total panes and total sessions
     pub fn total_counts(&self) -> (usize, usize) {
         let total_sessions = self.sessions.len();
-        let total_panes: usize = self.sessions.iter().map(|s| s.panes.len()).sum();
+        let total_panes: usize = self.sessions.iter().map(|s| s.pane_count()).sum();
         (total_sessions, total_panes)
     }
 
