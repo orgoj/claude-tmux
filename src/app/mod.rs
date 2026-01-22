@@ -38,13 +38,17 @@ pub enum TreeItem {
     /// Session header
     Session {
         name: String,
+        #[allow(dead_code)]
         attached: bool,
     },
     /// Pane under a session
     Pane {
         id: String,
+        #[allow(dead_code)]
         session_name: String,
+        #[allow(dead_code)]
         window_index: usize,
+        #[allow(dead_code)]
         pane_index: usize,
     },
 }
@@ -52,6 +56,7 @@ pub enum TreeItem {
 /// Data captured from a single pane for session preview
 #[derive(Debug, Clone)]
 pub struct PaneCapture {
+    #[allow(dead_code)]
     pub pane_id: String,
     pub window_index: usize,
     pub pane_index: usize,
@@ -63,6 +68,7 @@ pub struct PaneCapture {
 #[derive(Debug, Clone)]
 pub struct SessionPreviewData {
     pub panes: Vec<PaneCapture>,
+    #[allow(dead_code)]
     pub captured_at: std::time::Instant,
 }
 
@@ -739,9 +745,12 @@ impl App {
 
     /// Compute available actions for the selected item (session or pane)
     fn compute_actions(&mut self) {
-        // For session selection, provide session-specific actions (TODO: implement)
-        if matches!(&self.selected, Some(Selection::Session(_))) {
-            self.available_actions = vec![];
+        // For session selection, provide session-specific actions
+        if let Some(Selection::Session(_)) = &self.selected {
+            self.available_actions = vec![
+                SessionAction::Rename,
+                SessionAction::Kill,
+            ];
             self.pr_info = None;
             return;
         }
@@ -860,8 +869,37 @@ impl App {
         self.mode = Mode::Normal;
     }
 
-    /// Execute an action on the selected pane
+    /// Execute an action on the selected item (session or pane)
     fn execute_action(&mut self, action: SessionAction) {
+        // Handle session-level actions
+        if let Some(Selection::Session(session_name)) = &self.selected {
+            let session_name = session_name.clone();
+            match action {
+                SessionAction::Rename => {
+                    self.mode = Mode::Rename {
+                        old_name: session_name.clone(),
+                        new_name: session_name,
+                    };
+                }
+                SessionAction::Kill => {
+                    match Tmux::kill_session(&session_name) {
+                        Ok(_) => {
+                            self.refresh_sessions();
+                            self.message = Some(format!("Killed session '{}'", session_name));
+                        }
+                        Err(e) => self.error = Some(format!("Failed to kill: {}", e)),
+                    }
+                    self.mode = Mode::Normal;
+                }
+                _ => {
+                    // Other actions don't apply to sessions
+                    self.mode = Mode::Normal;
+                }
+            }
+            return;
+        }
+
+        // Handle pane-level actions
         let Some(sp) = self.selected_pane() else {
             self.mode = Mode::Normal;
             return;

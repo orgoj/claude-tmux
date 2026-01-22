@@ -224,7 +224,11 @@ fn render_session_list(frame: &mut Frame, app: &mut App, area: Rect) {
                     .add_modifier(Modifier::BOLD)
             };
 
+            // Selection marker for session header
+            let session_marker = if session_selected { "▸" } else { " " };
+
             let header_line = Line::from(vec![
+                Span::raw(session_marker),
                 Span::styled(format!(" {} ", sp.session.name), base_style),
                 Span::styled(
                     attached_indicator,
