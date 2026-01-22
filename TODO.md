@@ -1,39 +1,34 @@
-# TODO - claude-tmux
+# PROMPT: Eliminate All Code Duplications in claude-tmux
 
-**Last Updated**: 2026-01-22 20:45
-**Session**: ce42b2b2-688b-4126-8564-77da29e18d01
+**OBJECTIVE**: Complete refactoring to eliminate all 6 critical code duplications identified in code review.
 
-## Priority 1: Code Duplication Refactor (Technical Debt)
+**CONTEXT**:
+- Session preview feature works but has 6 critical duplications documented in `docs/code-review-tmux-duplication.md`
+- This is a multi-step refactoring requiring systematic elimination of all duplication
+- Each task builds on previous ones - follow order strictly
+- User has ZERO tolerance for code duplication
 
-**Context**: Session preview feature funguje, ale má 6 kritických duplikací identifikovaných v code review.
-
-**Reference**: `docs/code-review-tmux-duplication.md`
-
-### Critical (Must Fix Before Next Release)
-
-#### 1. Unify Pane Capture Methods
-**Status**: ✅ **COMPLETED** (2026-01-22)
-
-**Summary**: Removed `capture_pane_content()` duplication, kept `prepare_pane_content()` as UI helper.
-
-**Changes**:
-- Replaced `capture_pane_content()` call with `capture_pane(&pane_id, usize::MAX, false)`
-- Removed redundant `capture_pane_content()` method (lines 268-280)
-- Kept `prepare_pane_content()` (UI layer helper - different concern)
-- Unified capture uses `-J -e` flags consistently
-
-**Testing**: Session preview verified in ct-multi (5 windows) - all working ✅
-
-**Reference**: `.flow/plans/refactor-pane-capture-duplication.md`, epic fn-1-c3b
+**YOUR MISSION**:
+Work through ALL 6 tasks iteratively until COMPLETE. Each iteration, pick the next uncompleted task, implement it, test it, and mark it done. Continue until ALL tasks are ✅.
 
 ---
 
-#### 2. Consolidate Session Fetching
-**Problem**: `Tmux::list_sessions()` voláno ze 4 míst:
-- `App::new()` - blocking init
-- `App::start_background_loading()` - background thread
-- `App::refresh_sessions()` - manual refresh
-- `App::refresh()` - wrapper
+## Task Progress Tracking
+
+### Critical Tasks (Must Complete All)
+
+#### ✅ Task #1: Unify Pane Capture Methods
+**Status**: COMPLETED (2026-01-22)
+- Removed `capture_pane_content()` duplication
+- Kept `prepare_pane_content()` as UI helper (different concern)
+- Verified in ct-multi (5 windows) - all working
+
+#### ⬜ Task #2: Consolidate Session Fetching
+**Problem**: `Tmux::list_sessions()` called from 4 places:
+- `App::new()` (src/app/mod.rs:157) - blocking init
+- `App::start_background_loading()` (src/app/mod.rs:225) - background thread
+- `App::refresh_sessions()` (src/app/mod.rs:439) - manual refresh
+- `App::refresh()` (src/app/mod.rs:432) - wrapper
 
 **Solution**: Create single `Tmux::fetch_tree(options)` method:
 ```rust
@@ -51,12 +46,17 @@ pub fn fetch_tree(options: FetchOptions) -> Result<TmuxTree> {
 }
 ```
 
-**Files**: `src/tmux.rs`, `src/app/mod.rs` lines 157, 225, 439, 432
+**Requirements**:
+- Design and implement `fetch_tree()` in `src/tmux.rs`
+- Replace all 4 callsites in `src/app/mod.rs`
+- Test in ct-multi (5 windows) using `./scripts/reload-test.sh`
+- Verify no regressions in session loading
+- Run `cargo clippy` and fix warnings
 
 ---
 
-#### 3. Remove PaneCapture Duplication
-**Problem**: 2 data struktury pro stejný koncept:
+#### ⬜ Task #3: Remove PaneCapture Duplication
+**Problem**: 2 data structures for same concept:
 - `Pane` (session.rs) - full metadata: id, window_index, current_path, detected_tool, git_context
 - `PaneCapture` (app.rs) - subset: id, window_index, window_name, content
 
@@ -78,12 +78,17 @@ pub struct Pane {
 
 **Files**: `src/app/mod.rs` lines 59-65, `src/session.rs`
 
+**Requirements**:
+- Remove `PaneCapture` struct from src/app/mod.rs
+- Add `content: Option<String>` field to `Pane` in src/session.rs
+- Update all code using `PaneCapture` to use `Pane` instead
+- Test session preview still works
+- Verify compilation with `cargo build --release`
+
 ---
 
-### Important (Should Fix in Next Sprint)
-
-#### 4. Add Window-Level Abstraction
-**Problem**: Session → Panes (flat list), chybí Window layer
+#### ⬜ Task #4: Add Window-Level Abstraction
+**Problem**: Session → Panes (flat list), missing Window layer
 
 **Current**:
 ```rust
@@ -110,25 +115,39 @@ pub struct Window {
 ```
 
 **Impact**:
-- Window info není duplikován v každém pane
-- Můžeš operovat na windows jako units
-- Tree rendering nemusí rekonstruovat window groupings
+- Window info not duplicated in each pane
+- Can operate on windows as units
+- Tree rendering doesn't reconstruct window groupings
 
 **Files**: `src/session.rs`
 
+**Requirements**:
+- Add `Window` struct to src/session.rs
+- Change `Session.panes` to `Session.windows`
+- Update all code accessing panes to go through windows
+- Update rendering code to use proper hierarchy
+- Test with ct-multi (multiple windows per session)
+
 ---
 
-#### 5. Implement Content Caching
-**Problem**: Pane content se re-captures i když se nezmění
+#### ⬜ Task #5: Implement Content Caching
+**Problem**: Pane content re-captured even when unchanged
 
 **Solution**:
-- Cache pane content s timestamps
-- Re-capture jen když pane ID se změní
-- Smart invalidation při refresh
+- Cache pane content with timestamps
+- Re-capture only when pane ID changes
+- Smart invalidation on refresh
+
+**Requirements**:
+- Add content cache to App state
+- Implement cache lookup before capture
+- Add cache invalidation on session refresh
+- Test that repeated navigation doesn't re-capture
+- Verify 'R' key still forces refresh
 
 ---
 
-#### 6. Add Request Deduplication
+#### ⬜ Task #6: Add Request Deduplication
 **Problem**: Multiple refresh calls = duplicate subprocess calls
 
 **Solution**:
@@ -136,41 +155,15 @@ pub struct Window {
 - Deduplicate concurrent calls
 - Return cached result if recent enough
 
----
-
-### Nice to Have (Future Improvements)
-
-7. **Batch Capture Optimization**: Single tmux call pro multiple panes
-8. **Parallel Capture**: Use rayon/threading pro faster init
-9. **Smart Refresh**: Only update changed sessions (compare pane IDs)
+**Requirements**:
+- Add in-flight request tracking
+- Implement deduplication logic
+- Test concurrent refresh scenarios
+- Verify performance improvement
 
 ---
 
-## Priority 2: AI Detection Bug at Startup
-
-**Symptom**: Po startu AI-only filter ukazuje 0 panes i když tam AI panes jsou.
-
-**Workaround**: Zmáčknout 'f' dvakrát nebo 'R' pro refresh → pak se AI panes objeví
-
-**Possible Causes** (z debug status doc):
-- Git context loading může být asynchronní, AI detection depends on it?
-- Tool detection může být lazy/delayed
-- Session preview cache může cachovat špatnou verzi bez AI detection
-
-**TODO**:
-- [ ] Zkontrolovat kdy a jak se volá `detect_tool()` pro panes
-- [ ] Ověřit že AI detection běží PŘED prvním renderem
-- [ ] Možná potřeba eager loading místo lazy
-- [ ] Zkontrolovat jestli refresh (R key) opravuje problém
-- [ ] Pokud ano, problém je v inicializaci, ne v detekci samotné
-
-**Impact**: LOW (workaround existuje)
-
-**Files**: `src/tmux.rs` lines 49-51 (detect_tool call), `src/app/mod.rs` (loading states)
-
----
-
-## Architecture Notes
+## Architecture Context
 
 ### Current Data Flow:
 ```
@@ -185,7 +178,7 @@ capture_session_panes() → tmux list-windows → Vec<PaneCapture>
 render_session_preview() → show N boxes side-by-side
 ```
 
-### Target Architecture (after refactor):
+### Target Architecture (after all tasks complete):
 ```
 fetch_tree(options) → TmuxTree
   ↓ (single call)
@@ -198,34 +191,7 @@ Render from cached tree
 
 ---
 
-## Testing Checklist (Before Claiming Done)
-
-From CLAUDE.md - **ALWAYS follow these steps:**
-
-**Before starting work:**
-1. ✅ Read CLAUDE.md completely
-2. ✅ Check `docs/` for plans
-3. ✅ Review `docs/code-review-tmux-duplication.md`
-4. ✅ Verify test sessions: `./scripts/setup-multi-test.sh`
-5. ✅ Build release: `cargo build --release`
-
-**During development:**
-1. ✅ Test tmux commands manually BEFORE coding
-2. ✅ Check for duplicate methods BEFORE adding
-3. ✅ Add visible debug to UI (not just files)
-4. ✅ Test with ct-multi (5 windows), not ct-test (1 window)
-5. ✅ Use `./scripts/reload-test.sh`, never kill sessions
-
-**Before claiming done:**
-1. ✅ Visual verification in actual TUI
-2. ✅ Remove ALL debug code
-3. ✅ Build release and test again
-4. ✅ Update docs with findings
-5. ✅ Run `cargo clippy` and fix warnings
-
----
-
-## Critical Lessons (from this session)
+## Critical Lessons & Requirements
 
 ### tmux Command Scoping:
 ```bash
@@ -237,40 +203,85 @@ tmux list-windows -t session -F "#{window_index}\t#{window_name}\t#{pane_id}"
 ```
 
 ### ZERO Duplication Tolerance:
-- User má ZERO toleranci pro duplikace
-- Před přidáním nové metody → check jestli podobná existuje
-- Konsolidovat do single source of truth
+- Check for existing similar methods BEFORE adding new code
+- Consolidate to single source of truth
+- Don't delete legitimate abstractions (different return types/layers/concerns are OK)
 
 ### Testing Discipline:
 - NEVER kill test sessions (ct-test, ct-multi)
 - ALWAYS use `./scripts/reload-test.sh`
-- Test in correct environment (ct-multi for multi-window features)
+- Test with ct-multi (5 windows) for multi-window features
 - Verify tmux commands manually BEFORE coding
+- Visual verification in actual TUI is MANDATORY
+
+---
+
+## Testing Checklist (Apply to Each Task)
+
+**Before starting each task:**
+1. ✅ Read CLAUDE.md completely
+2. ✅ Check `docs/code-review-tmux-duplication.md`
+3. ✅ Verify test sessions exist: `./scripts/setup-multi-test.sh`
+4. ✅ Build current version: `cargo build --release`
+
+**During development:**
+1. ✅ Test tmux commands manually BEFORE coding
+2. ✅ Check for duplicate methods BEFORE adding
+3. ✅ Add visible debug to UI if needed (not just files)
+4. ✅ Test with ct-multi (5 windows)
+5. ✅ Use `./scripts/reload-test.sh`, never kill sessions
+
+**Before marking task done:**
+1. ✅ Visual verification in actual TUI
+2. ✅ Remove ALL debug code
+3. ✅ Build release and test again: `cargo build --release`
+4. ✅ Run `cargo clippy` and fix ALL warnings
+5. ✅ Update task status above to ✅
 
 ---
 
 ## Reference Documents
 
 - **Code Review**: `docs/code-review-tmux-duplication.md` - complete duplication analysis
-- **Debug Status**: `docs/plans/2026-01-22-session-selection-debug-status.md` - root cause & fix
-- **CLAUDE.md**: Complete development guidelines, architecture, pitfalls
-- **Session Diary**: `.claude/diary/2026-01-22-16-35-fa350a71-b06a-4a08-a316-a7f49c599a6e.md`
+- **CLAUDE.md**: Complete development guidelines, architecture, testing procedures
+- **Previous work**: `.flow/plans/refactor-pane-capture-duplication.md` (Task #1)
 
 ---
 
-## Quick Win Checklist for Next Session
+## Additional Context (Not Part of Main Refactor)
 
-**Option A: Quick Consolidation (2-3 hours)**
-1. Remove `capture_pane_content()` - use `capture_pane()` everywhere
-2. Integrate `prepare_pane_content()` into `capture_pane()`
-3. Test that session preview still works
+### Priority 2: AI Detection Bug at Startup
+**Symptom**: After startup, AI-only filter shows 0 panes even when AI panes exist
+**Workaround**: Press 'f' twice or 'R' to refresh → AI panes appear
+**Impact**: LOW (workaround exists)
+**Files**: `src/tmux.rs` lines 49-51 (detect_tool call), `src/app/mod.rs` (loading states)
 
-**Option B: Proper Refactor (1 day)**
-1. Design `fetch_tree()` API
-2. Implement unified data fetching
-3. Add Window abstraction
-4. Remove PaneCapture, extend Pane
-5. Update all callers
-6. Comprehensive testing
+**Investigation needed** (after main refactor):
+- Check when `detect_tool()` is called for panes
+- Verify AI detection runs BEFORE first render
+- May need eager loading instead of lazy
+- Check if refresh (R key) fixes it (if yes, problem is initialization)
 
-**Recommendation**: Start with Option A (remove low-hanging duplication), then tackle Option B in separate session.
+---
+
+## COMPLETION CRITERIA
+
+When ALL of the following are true, output `<promise>REFACTOR-COMPLETE</promise>`:
+
+- [x] Task #1: Unify Pane Capture Methods - COMPLETED
+- [ ] Task #2: Consolidate Session Fetching - COMPLETED
+- [ ] Task #3: Remove PaneCapture Duplication - COMPLETED
+- [ ] Task #4: Add Window-Level Abstraction - COMPLETED
+- [ ] Task #5: Implement Content Caching - COMPLETED
+- [ ] Task #6: Add Request Deduplication - COMPLETED
+- [ ] All tasks tested in ct-multi (5 windows)
+- [ ] `cargo build --release` succeeds with NO warnings
+- [ ] `cargo clippy` passes with NO warnings
+- [ ] Session preview works correctly
+- [ ] All debug code removed
+- [ ] `docs/code-review-tmux-duplication.md` updated with completion status
+
+---
+
+**Last Updated**: 2026-01-22 21:15
+**Ralph Loop Ready**: YES - use with `--completion-promise "REFACTOR-COMPLETE" --max-iterations 50`

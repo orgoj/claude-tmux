@@ -66,6 +66,9 @@ tmux list-panes -t session:window
 - **NO duplicate tmux command calls** - consolidate into single source of truth
 - **NO duplicate data structures** for same concept (Pane vs PaneCapture)
 - **NO duplicate capture methods** - ONE method with options
+- **BUT: Single callsite ≠ redundant** - analyze return type, layer, param source first
+  - Keep separate if: different return type, different architectural layer, dynamic params, different concern
+  - Example: backend capture (String) vs UI formatting (Vec<String>) serve different purposes
 - See `docs/code-review-tmux-duplication.md` for identified issues
 - Refactoring plan: unified `fetch_tree()` method with filters
 
@@ -90,6 +93,17 @@ tmux list-panes -t session:window
 **5. Testing in wrong environment:**
 - ❌ WRONG: Test ct-test (1 window) expecting multi-window behavior
 - ✅ CORRECT: Use ct-multi (5 windows) for session preview tests
+
+**6. Deleting legitimate abstractions as "duplication":**
+- ❌ WRONG: Single callsite = redundant, delete it
+- ✅ CORRECT: Analyze return type, architectural layer, parameter source before claiming duplication
+
+**Identifying false duplication:**
+- Keep methods separate if they have:
+  1. Different return type (String vs Vec<String>)
+  2. Different architectural layer (backend capture vs UI formatting)
+  3. Dynamic parameters from later context (terminal height)
+  4. Different concern (capture raw content vs format for display)
 
 ## Git
 
@@ -231,6 +245,10 @@ render_session_preview() → show N boxes side-by-side
 - user prefers complete documents over incremental validation - once design is clear, write full artifact
 - **READ CLAUDE.md thoroughly at session start** - most corrections are already documented
 - always check existing infrastructure first: scripts/, CLAUDE.md sections, tmux config before creating new solutions
+- **user communicates in Czech** - interpret requests like "vyber z TODO", "neni lepsi zmenit plan primo?" correctly
+- **user prefers direct action** - when user asks "neni lepsi...?" they want immediate course correction, not justification
+- **plan quality standards**: comprehensive execution details, link to source docs, include architectural reasoning, realistic effort estimates
+- **review before implementation** - architectural analysis prevents hours of rework and preserves proper design
 
 ## External Skills Feedback
 
