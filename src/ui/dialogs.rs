@@ -17,21 +17,23 @@ use crate::app::{App, CreatePullRequestField, NewSessionField, NewWorktreeField,
 use super::help::centered_rect;
 
 pub fn render_confirm_action(frame: &mut Frame, app: &App) {
-    let instance = app.selected_instance();
-    let session_name = instance.map(|i| i.session_name.as_str()).unwrap_or("?");
-    let is_worktree = instance
-        .and_then(|i| i.git_context.as_ref())
+    let selected = app.selected_pane();
+    let session_name = selected.as_ref().map(|sp| sp.session.name.as_str()).unwrap_or("?");
+    let is_worktree = selected
+        .as_ref()
+        .and_then(|sp| sp.pane.git_context.as_ref())
         .map(|g| g.is_worktree)
         .unwrap_or(false);
     let is_current_pane = app
         .current_pane
         .as_ref()
-        .is_some_and(|c| instance.is_some_and(|i| c == &i.tmux_target()));
+        .is_some_and(|c| selected.as_ref().is_some_and(|sp| c == &sp.tmux_target()));
 
     match &app.pending_action {
         Some(SessionAction::KillAndDeleteWorktree) => {
-            let worktree_path = instance
-                .map(|i| i.display_path())
+            let worktree_path = selected
+                .as_ref()
+                .map(|sp| sp.pane.display_path())
                 .unwrap_or_else(|| "?".to_string());
 
             let dialog_height = if is_current_pane { 11 } else { 9 };

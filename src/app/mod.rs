@@ -17,7 +17,7 @@ use anyhow::Result;
 
 use crate::git::{self, GitContext, PullRequestInfo};
 use crate::scroll_state::ScrollState;
-use crate::session::ClaudeInstance;
+use crate::session::{SelectedPane, Session};
 use crate::tmux::Tmux;
 
 // Re-export types that are part of the public API
@@ -34,7 +34,7 @@ pub enum LoadingState {
     NotStarted,
     /// Loading basic instance data
     LoadingInstances,
-    /// Loading git contexts for instances
+    /// Loading git contexts for panes
     LoadingGitContexts,
     /// All loading complete
     Complete,
@@ -42,11 +42,12 @@ pub enum LoadingState {
 
 /// Messages sent from background loading thread
 pub enum LoadingMessage {
-    /// Basic instances loaded (without git context)
-    Instances(Vec<ClaudeInstance>),
-    /// Git context loaded for a specific instance
+    /// Sessions loaded (without git context)
+    Sessions(Vec<Session>),
+    /// Git context loaded for a specific pane (session_idx, pane_idx)
     GitContext {
-        index: usize,
+        session_idx: usize,
+        pane_idx: usize,
         context: Option<GitContext>,
     },
     /// All loading complete
@@ -55,9 +56,9 @@ pub enum LoadingMessage {
 
 /// Main application state
 pub struct App {
-    /// All discovered Claude Code instances
-    pub instances: Vec<ClaudeInstance>,
-    /// Currently selected index
+    /// All tmux sessions with their panes
+    pub sessions: Vec<Session>,
+    /// Currently selected pane index (flat index across all visible panes)
     pub selected: usize,
     /// Current UI mode
     pub mode: Mode,
@@ -65,23 +66,25 @@ pub struct App {
     pub should_quit: bool,
     /// Current pane target (session:window.pane format)
     pub current_pane: Option<String>,
-    /// Filter text for filtering instances
+    /// Filter text for filtering panes
     pub filter: String,
+    /// Show only panes with AI tools (toggle with 'f')
+    pub show_ai_only: bool,
     /// Error message to display (clears on next action)
     pub error: Option<String>,
     /// Success message to display (clears on next action)
     pub message: Option<String>,
     /// Cached preview content for the selected pane
     pub preview_content: Option<String>,
-    /// Available actions for the selected instance (computed when entering action menu)
+    /// Available actions for the selected pane (computed when entering action menu)
     pub available_actions: Vec<SessionAction>,
     /// Currently highlighted action in ActionMenu mode
     pub selected_action: usize,
     /// Action pending confirmation
     pub pending_action: Option<SessionAction>,
-    /// PR info for the selected instance (computed when entering action menu)
+    /// PR info for the selected pane (computed when entering action menu)
     pub pr_info: Option<PullRequestInfo>,
-    /// Scroll state for the instance list
+    /// Scroll state for the session/pane list
     pub scroll_state: ScrollState,
     /// Current loading state for progressive data loading
     pub loading_state: LoadingState,
@@ -100,16 +103,17 @@ impl App {
     /// `new_fast()` followed by `start_background_loading()`.
     #[allow(dead_code)]
     pub fn new() -> Result<Self> {
-        let instances = Tmux::list_claude_instances()?;
+        let sessions = Tmux::list_sessions()?;
         let current_pane = Tmux::current_pane()?;
 
         let mut app = Self {
-            instances,
+            sessions,
             selected: 0,
             mode: Mode::Normal,
             should_quit: false,
             current_pane,
             filter: String::new(),
+            show_ai_only: true, // Start with AI-only filter on (original behavior)
             error: None,
             message: None,
             preview_content: None,
@@ -135,12 +139,13 @@ impl App {
         let current_pane = Tmux::current_pane()?;
 
         Ok(Self {
-            instances: Vec::new(),
+            sessions: Vec::new(),
             selected: 0,
             mode: Mode::Normal,
             should_quit: false,
             current_pane,
             filter: String::new(),
+            show_ai_only: true, // Start with AI-only filter on (original behavior)
             error: None,
             message: None,
             preview_content: None,
@@ -154,32 +159,44 @@ impl App {
         })
     }
 
-    /// Start background loading of instances and git contexts
+    /// Start background loading of sessions and git contexts
     pub fn start_background_loading(&mut self) {
         let (tx, rx) = mpsc::channel();
         self.loading_receiver = Some(rx);
         self.loading_state = LoadingState::LoadingInstances;
 
         thread::spawn(move || {
-            // Phase 1: Load basic instances (with status detection but without git context)
-            match Tmux::list_claude_instances_basic() {
-                Ok(instances) => {
-                    // Collect paths before sending instances
-                    let paths: Vec<PathBuf> = instances
+            // Phase 1: Load all sessions with panes (with tool detection but without git context)
+            match Tmux::list_sessions() {
+                Ok(sessions) => {
+                    // Collect pane paths before sending sessions
+                    // Store as (session_idx, pane_idx, path)
+                    let pane_paths: Vec<(usize, usize, PathBuf)> = sessions
                         .iter()
-                        .map(|i| i.working_directory.clone())
+                        .enumerate()
+                        .flat_map(|(s_idx, session)| {
+                            session
+                                .panes
+                                .iter()
+                                .enumerate()
+                                .map(move |(p_idx, pane)| (s_idx, p_idx, pane.current_path.clone()))
+                        })
                         .collect();
 
-                    // Send instances to main thread
-                    if tx.send(LoadingMessage::Instances(instances)).is_err() {
+                    // Send sessions to main thread
+                    if tx.send(LoadingMessage::Sessions(sessions)).is_err() {
                         return; // Receiver dropped
                     }
 
-                    // Phase 2: Load git contexts progressively
-                    for (index, path) in paths.iter().enumerate() {
-                        let context = GitContext::detect(path);
+                    // Phase 2: Load git contexts progressively for each pane
+                    for (session_idx, pane_idx, path) in pane_paths {
+                        let context = GitContext::detect(&path);
                         if tx
-                            .send(LoadingMessage::GitContext { index, context })
+                            .send(LoadingMessage::GitContext {
+                                session_idx,
+                                pane_idx,
+                                context,
+                            })
                             .is_err()
                         {
                             return; // Receiver dropped
@@ -188,7 +205,7 @@ impl App {
                 }
                 Err(_) => {
                     // Send empty list on error
-                    let _ = tx.send(LoadingMessage::Instances(Vec::new()));
+                    let _ = tx.send(LoadingMessage::Sessions(Vec::new()));
                 }
             }
 
@@ -210,14 +227,20 @@ impl App {
         // Process all available messages without blocking
         while let Ok(msg) = rx.try_recv() {
             match msg {
-                LoadingMessage::Instances(instances) => {
-                    self.instances = instances;
+                LoadingMessage::Sessions(sessions) => {
+                    self.sessions = sessions;
                     self.loading_state = LoadingState::LoadingGitContexts;
                     should_update_preview = true;
                 }
-                LoadingMessage::GitContext { index, context } => {
-                    if let Some(inst) = self.instances.get_mut(index) {
-                        inst.git_context = context;
+                LoadingMessage::GitContext {
+                    session_idx,
+                    pane_idx,
+                    context,
+                } => {
+                    if let Some(session) = self.sessions.get_mut(session_idx) {
+                        if let Some(pane) = session.panes.get_mut(pane_idx) {
+                            pane.git_context = context;
+                        }
                     }
                 }
                 LoadingMessage::Complete => {
@@ -244,11 +267,24 @@ impl App {
         self.loading_state != LoadingState::Complete
     }
 
-    /// Update the preview content for the currently selected instance
+    /// Update the preview content for the currently selected pane
     pub fn update_preview(&mut self) {
         const PREVIEW_LINES: usize = 15;
 
-        let pane_id = self.selected_instance().map(|inst| inst.pane_id.clone());
+        // Check if selected pane is the current pane (where we're running)
+        let is_current = self.current_pane.as_ref().is_some_and(|current| {
+            self.selected_pane()
+                .map(|sp| sp.tmux_target() == *current)
+                .unwrap_or(false)
+        });
+
+        if is_current {
+            // Don't capture our own pane - would show recursive UI
+            self.preview_content = Some("(This is the current pane where claude-tmux is running)".to_string());
+            return;
+        }
+
+        let pane_id = self.selected_pane().map(|sp| sp.pane.id.clone());
 
         self.preview_content = pane_id.and_then(|id| {
             // Don't strip empty lines - preserve visual layout for preview
@@ -262,22 +298,23 @@ impl App {
         self.message = None;
     }
 
-    /// Refresh the instance list (shows "Refreshed" message)
+    /// Refresh the session list (shows "Refreshed" message)
     pub fn refresh(&mut self) {
         self.clear_messages();
-        if self.refresh_instances() {
+        if self.refresh_sessions() {
             self.message = Some("Refreshed".to_string());
         }
     }
 
-    /// Refresh instances without affecting messages (for use after git operations)
-    fn refresh_instances(&mut self) -> bool {
-        match Tmux::list_claude_instances() {
-            Ok(instances) => {
-                self.instances = instances;
+    /// Refresh sessions without affecting messages (for use after git operations)
+    fn refresh_sessions(&mut self) -> bool {
+        match Tmux::list_sessions() {
+            Ok(sessions) => {
+                self.sessions = sessions;
                 // Ensure selected index is still valid
-                if self.selected >= self.instances.len() && !self.instances.is_empty() {
-                    self.selected = self.instances.len() - 1;
+                let pane_count = self.visible_panes().len();
+                if self.selected >= pane_count && pane_count > 0 {
+                    self.selected = pane_count - 1;
                 }
                 self.update_preview();
                 true
@@ -290,35 +327,48 @@ impl App {
     }
 
     // =========================================================================
-    // Instance selection and navigation
+    // Pane selection and navigation
     // =========================================================================
 
-    /// Get filtered instances based on current filter
-    pub fn filtered_instances(&self) -> Vec<&ClaudeInstance> {
-        if self.filter.is_empty() {
-            self.instances.iter().collect()
-        } else {
-            let filter_lower = self.filter.to_lowercase();
-            self.instances
-                .iter()
-                .filter(|inst| {
-                    inst.session_name.to_lowercase().contains(&filter_lower)
-                        || inst.display_path().to_lowercase().contains(&filter_lower)
-                        || inst.window_name.to_lowercase().contains(&filter_lower)
-                })
-                .collect()
+    /// Get visible panes based on current filters (show_ai_only and text filter)
+    /// Returns a flat list of (session, pane) pairs
+    pub fn visible_panes(&self) -> Vec<SelectedPane<'_>> {
+        let mut result = Vec::new();
+        let filter_lower = self.filter.to_lowercase();
+
+        for session in &self.sessions {
+            for pane in &session.panes {
+                // Apply AI-only filter
+                if self.show_ai_only && !pane.has_ai_tool() {
+                    continue;
+                }
+
+                // Apply text filter
+                if !self.filter.is_empty() {
+                    let matches = session.name.to_lowercase().contains(&filter_lower)
+                        || pane.display_path().to_lowercase().contains(&filter_lower)
+                        || pane.window_name.to_lowercase().contains(&filter_lower);
+                    if !matches {
+                        continue;
+                    }
+                }
+
+                result.push(SelectedPane { session, pane });
+            }
         }
+
+        result
     }
 
-    /// Get the currently selected instance
-    pub fn selected_instance(&self) -> Option<&ClaudeInstance> {
-        let filtered = self.filtered_instances();
-        filtered.get(self.selected).copied()
+    /// Get the currently selected pane with its session context
+    pub fn selected_pane(&self) -> Option<SelectedPane<'_>> {
+        let visible = self.visible_panes();
+        visible.into_iter().nth(self.selected)
     }
 
     /// Move selection up
     pub fn select_prev(&mut self) {
-        let count = self.filtered_instances().len();
+        let count = self.visible_panes().len();
         if count > 0 && self.selected > 0 {
             self.selected -= 1;
             self.update_preview();
@@ -327,18 +377,18 @@ impl App {
 
     /// Move selection down
     pub fn select_next(&mut self) {
-        let count = self.filtered_instances().len();
+        let count = self.visible_panes().len();
         if count > 0 && self.selected < count - 1 {
             self.selected += 1;
             self.update_preview();
         }
     }
 
-    /// Switch to the selected instance's pane
+    /// Switch to the selected pane
     pub fn switch_to_selected(&mut self) {
         self.clear_messages();
-        if let Some(instance) = self.selected_instance() {
-            let target = instance.tmux_target();
+        if let Some(sp) = self.selected_pane() {
+            let target = sp.tmux_target();
             match Tmux::switch_to_pane(&target) {
                 Ok(_) => {
                     self.should_quit = true;
@@ -350,14 +400,22 @@ impl App {
         }
     }
 
+    /// Toggle the AI-only filter
+    pub fn toggle_ai_only_filter(&mut self) {
+        self.show_ai_only = !self.show_ai_only;
+        // Reset selection when filter changes
+        self.selected = 0;
+        self.update_preview();
+    }
+
     // =========================================================================
     // Action menu
     // =========================================================================
 
-    /// Enter the action menu for the selected instance
+    /// Enter the action menu for the selected pane
     pub fn enter_action_menu(&mut self) {
         self.clear_messages();
-        if self.selected_instance().is_some() {
+        if self.selected_pane().is_some() {
             self.compute_actions();
             self.mode = Mode::ActionMenu;
         }
@@ -394,14 +452,17 @@ impl App {
         }
     }
 
-    /// Compute available actions for the selected instance
+    /// Compute available actions for the selected pane
     fn compute_actions(&mut self) {
-        // Extract data we need from the instance first to avoid borrow conflicts
-        let instance_data = self
-            .selected_instance()
-            .map(|inst| (inst.working_directory.clone(), inst.git_context.clone()));
+        // Extract data we need from the pane first to avoid borrow conflicts
+        let pane_data = self.selected_pane().map(|sp| {
+            (
+                sp.pane.current_path.clone(),
+                sp.pane.git_context.clone(),
+            )
+        });
 
-        let Some((working_dir, git_context)) = instance_data else {
+        let Some((working_dir, git_context)) = pane_data else {
             self.available_actions = vec![];
             self.pr_info = None;
             return;
@@ -493,7 +554,7 @@ impl App {
     /// Start the kill confirmation flow (direct kill without action menu)
     pub fn start_kill(&mut self) {
         self.clear_messages();
-        if self.selected_instance().is_some() {
+        if self.selected_pane().is_some() {
             self.pending_action = Some(SessionAction::Kill);
             self.mode = Mode::ConfirmAction;
         }
@@ -507,16 +568,16 @@ impl App {
         self.mode = Mode::Normal;
     }
 
-    /// Execute an action on the selected instance
+    /// Execute an action on the selected pane
     fn execute_action(&mut self, action: SessionAction) {
-        let Some(instance) = self.selected_instance() else {
+        let Some(sp) = self.selected_pane() else {
             self.mode = Mode::Normal;
             return;
         };
-        let target = instance.tmux_target();
-        let session_name = instance.session_name.clone();
-        let working_directory = instance.working_directory.clone();
-        let git_context = instance.git_context.clone();
+        let target = sp.tmux_target();
+        let session_name = sp.session.name.clone();
+        let working_directory = sp.pane.current_path.clone();
+        let git_context = sp.pane.git_context.clone();
 
         match action {
             SessionAction::SwitchTo => {
@@ -535,7 +596,7 @@ impl App {
             SessionAction::Stage => {
                 match GitContext::stage_all(&working_directory) {
                     Ok(_) => {
-                        self.refresh_instances();
+                        self.refresh_sessions();
                         self.message = Some("Staged all changes".to_string());
                     }
                     Err(e) => self.error = Some(format!("Stage failed: {}", e)),
@@ -550,7 +611,7 @@ impl App {
             SessionAction::Push => {
                 match GitContext::push(&working_directory) {
                     Ok(_) => {
-                        self.refresh_instances();
+                        self.refresh_sessions();
                         self.message = Some("Pushed to remote".to_string());
                     }
                     Err(e) => self.error = Some(format!("Push failed: {}", e)),
@@ -560,7 +621,7 @@ impl App {
             SessionAction::PushSetUpstream => {
                 match GitContext::push_set_upstream(&working_directory) {
                     Ok(_) => {
-                        self.refresh_instances();
+                        self.refresh_sessions();
                         self.message = Some("Pushed and set upstream".to_string());
                     }
                     Err(e) => self.error = Some(format!("Push failed: {}", e)),
@@ -570,7 +631,7 @@ impl App {
             SessionAction::Fetch => {
                 match GitContext::fetch(&working_directory) {
                     Ok(_) => {
-                        self.refresh_instances();
+                        self.refresh_sessions();
                         self.message = Some("Fetched from remote".to_string());
                     }
                     Err(e) => self.error = Some(format!("Fetch failed: {}", e)),
@@ -580,7 +641,7 @@ impl App {
             SessionAction::Pull => {
                 match GitContext::pull(&working_directory) {
                     Ok(_) => {
-                        self.refresh_instances();
+                        self.refresh_sessions();
                         self.message = Some("Pulled from remote".to_string());
                     }
                     Err(e) => self.error = Some(format!("Pull failed: {}", e)),
@@ -611,7 +672,7 @@ impl App {
             SessionAction::MergePullRequest => {
                 match git::merge_pull_request(&working_directory, false) {
                     Ok(_) => {
-                        self.refresh_instances();
+                        self.refresh_sessions();
                         self.message = Some("Merged pull request".to_string());
                     }
                     Err(e) => self.error = Some(format!("Failed to merge PR: {}", e)),
@@ -637,7 +698,7 @@ impl App {
                         // Step 3: Kill the session
                         match Tmux::kill_session(&session_name) {
                             Ok(_) => {
-                                self.refresh_instances();
+                                self.refresh_sessions();
                                 self.message = Some(if is_worktree {
                                     "Merged PR, removed worktree, and closed session".to_string()
                                 } else {
@@ -645,7 +706,7 @@ impl App {
                                 });
                             }
                             Err(e) => {
-                                self.refresh_instances();
+                                self.refresh_sessions();
                                 self.error =
                                     Some(format!("PR merged but failed to kill session: {}", e));
                             }
@@ -658,7 +719,7 @@ impl App {
             SessionAction::Kill => {
                 match Tmux::kill_session(&session_name) {
                     Ok(_) => {
-                        self.refresh_instances();
+                        self.refresh_sessions();
                         self.message = Some(format!("Killed session '{}'", session_name));
                     }
                     Err(e) => self.error = Some(format!("Failed to kill: {}", e)),
@@ -675,14 +736,14 @@ impl App {
                         // Then kill the session
                         match Tmux::kill_session(&session_name) {
                             Ok(_) => {
-                                self.refresh_instances();
+                                self.refresh_sessions();
                                 self.message = Some(format!(
                                     "Deleted worktree and killed session '{}'",
                                     session_name
                                 ));
                             }
                             Err(e) => {
-                                self.refresh_instances();
+                                self.refresh_sessions();
                                 self.error = Some(format!(
                                     "Worktree deleted but failed to kill session: {}",
                                     e
@@ -704,10 +765,10 @@ impl App {
     /// Start the rename flow (renames the session)
     pub fn start_rename(&mut self) {
         self.clear_messages();
-        if let Some(instance) = self.selected_instance() {
+        if let Some(sp) = self.selected_pane() {
             self.mode = Mode::Rename {
-                old_name: instance.session_name.clone(),
-                new_name: instance.session_name.clone(),
+                old_name: sp.session.name.clone(),
+                new_name: sp.session.name.clone(),
             };
         }
     }
@@ -729,7 +790,7 @@ impl App {
 
             match Tmux::rename_session(&old, &new) {
                 Ok(_) => {
-                    self.refresh_instances();
+                    self.refresh_sessions();
                     self.message = Some(format!("Renamed '{}' to '{}'", old, new));
                 }
                 Err(e) => {
@@ -753,12 +814,12 @@ impl App {
                 return;
             }
 
-            if let Some(instance) = self.selected_instance() {
-                let path = instance.working_directory.clone();
+            if let Some(sp) = self.selected_pane() {
+                let path = sp.pane.current_path.clone();
                 let msg = message.clone();
                 match GitContext::commit(&path, &msg) {
                     Ok(_) => {
-                        self.refresh_instances();
+                        self.refresh_sessions();
                         self.message = Some("Committed changes".to_string());
                     }
                     Err(e) => self.error = Some(format!("Commit failed: {}", e)),
@@ -809,7 +870,7 @@ impl App {
 
             match Tmux::new_session(&session_name, &session_path, start_claude) {
                 Ok(_) => {
-                    self.refresh_instances();
+                    self.refresh_sessions();
                     self.message = Some(format!("Created session '{}'", session_name));
                 }
                 Err(e) => {
@@ -827,18 +888,18 @@ impl App {
     /// Start the new worktree flow
     pub fn start_new_worktree(&mut self) {
         self.clear_messages();
-        let Some(instance) = self.selected_instance() else {
+        let Some(sp) = self.selected_pane() else {
             return;
         };
 
         // Get the repo path (use main repo if this is a worktree)
-        let source_repo = if let Some(ref git) = instance.git_context {
+        let source_repo = if let Some(ref git) = sp.pane.git_context {
             if git.is_worktree {
                 git.main_repo_path
                     .clone()
-                    .unwrap_or_else(|| instance.working_directory.clone())
+                    .unwrap_or_else(|| sp.pane.current_path.clone())
             } else {
-                instance.working_directory.clone()
+                sp.pane.current_path.clone()
             }
         } else {
             return; // Not a git repo
@@ -1031,7 +1092,7 @@ impl App {
                 // Create the session
                 match Tmux::new_session(&session_name, &worktree_path_buf, true) {
                     Ok(_) => {
-                        self.refresh_instances();
+                        self.refresh_sessions();
                         self.message = Some(format!(
                             "Created worktree '{}' and session '{}'",
                             branch_name, session_name
@@ -1060,11 +1121,11 @@ impl App {
     /// Start the create pull request flow
     pub fn start_create_pull_request(&mut self) {
         self.clear_messages();
-        let Some(instance) = self.selected_instance() else {
+        let Some(sp) = self.selected_pane() else {
             return;
         };
 
-        let path = &instance.working_directory;
+        let path = &sp.pane.current_path;
         let base_branch = git::get_default_branch(path).unwrap_or_else(|| "main".to_string());
 
         self.mode = Mode::CreatePullRequest {
@@ -1096,8 +1157,8 @@ impl App {
             return;
         }
 
-        if let Some(instance) = self.selected_instance() {
-            let path = instance.working_directory.clone();
+        if let Some(sp) = self.selected_pane() {
+            let path = sp.pane.current_path.clone();
             match git::create_pull_request(&path, &title, &body, &base_branch) {
                 Ok(result) => {
                     self.message = Some(format!("Created PR: {}", result.url));
@@ -1156,24 +1217,35 @@ impl App {
     // Status and statistics
     // =========================================================================
 
-    /// Count instances by status
+    /// Count panes by status (only panes with AI tools)
     pub fn status_counts(&self) -> (usize, usize, usize) {
-        use crate::session::ClaudeCodeStatus;
+        use crate::detection::ToolStatus;
 
         let mut working = 0;
         let mut waiting = 0;
         let mut idle = 0;
 
-        for instance in &self.instances {
-            match instance.status {
-                ClaudeCodeStatus::Working => working += 1,
-                ClaudeCodeStatus::WaitingInput => waiting += 1,
-                ClaudeCodeStatus::Idle => idle += 1,
-                ClaudeCodeStatus::Unknown => {}
+        for session in &self.sessions {
+            for pane in &session.panes {
+                if let Some(tool) = &pane.detected_tool {
+                    match tool.status {
+                        ToolStatus::Working => working += 1,
+                        ToolStatus::WaitingInput => waiting += 1,
+                        ToolStatus::Idle => idle += 1,
+                        ToolStatus::Unknown => {}
+                    }
+                }
             }
         }
 
         (working, waiting, idle)
+    }
+
+    /// Count total panes and total sessions
+    pub fn total_counts(&self) -> (usize, usize) {
+        let total_sessions = self.sessions.len();
+        let total_panes: usize = self.sessions.iter().map(|s| s.panes.len()).sum();
+        (total_sessions, total_panes)
     }
 
     // =========================================================================
@@ -1416,21 +1488,21 @@ impl App {
 
     /// Compute the flat list index for the current selection.
     ///
-    /// The list has a complex structure where the selected session expands
+    /// The list has a complex structure where the selected pane expands
     /// to show metadata and action items. This method computes the index
     /// into the flat list of rendered items.
     pub fn compute_flat_list_index(&self) -> usize {
-        let filtered_count = self.filtered_instances().len();
-        if filtered_count == 0 {
+        let pane_count = self.visible_panes().len();
+        if pane_count == 0 {
             return 0;
         }
 
         match self.mode {
             Mode::ActionMenu => {
-                // Count items before selected instance (1 row each)
+                // Count items before selected pane (1 row each)
                 let mut index = self.selected;
 
-                // Add 1 for the selected instance row itself
+                // Add 1 for the selected pane row itself
                 index += 1;
 
                 // Add 1 for metadata row (always present when expanded)
@@ -1438,8 +1510,8 @@ impl App {
 
                 // Add 1 for git info row if present
                 if self
-                    .selected_instance()
-                    .is_some_and(|inst| inst.git_context.is_some())
+                    .selected_pane()
+                    .is_some_and(|sp| sp.pane.git_context.is_some())
                 {
                     index += 1;
 
@@ -1458,7 +1530,7 @@ impl App {
                 index
             }
             _ => {
-                // In non-ActionMenu modes, just the instance index
+                // In non-ActionMenu modes, just the pane index
                 self.selected
             }
         }
@@ -1468,17 +1540,17 @@ impl App {
     ///
     /// This accounts for the expanded content when in ActionMenu mode.
     pub fn compute_total_list_items(&self) -> usize {
-        let filtered_count = self.filtered_instances().len();
-        if filtered_count == 0 {
+        let pane_count = self.visible_panes().len();
+        if pane_count == 0 {
             return 0;
         }
 
         match self.mode {
             Mode::ActionMenu => {
-                // Base: one row per instance
-                let mut total = filtered_count;
+                // Base: one row per pane
+                let mut total = pane_count;
 
-                // Add expanded content for selected instance:
+                // Add expanded content for selected pane:
                 // - 1 metadata row
                 // - 1 git info row (if git context)
                 // - 1 PR info row (if pr_info)
@@ -1488,8 +1560,8 @@ impl App {
                 total += 1; // metadata row
 
                 if self
-                    .selected_instance()
-                    .is_some_and(|inst| inst.git_context.is_some())
+                    .selected_pane()
+                    .is_some_and(|sp| sp.pane.git_context.is_some())
                 {
                     total += 1; // git info row
                     if self.pr_info.is_some() {
@@ -1503,7 +1575,7 @@ impl App {
 
                 total
             }
-            _ => filtered_count,
+            _ => pane_count,
         }
     }
 }

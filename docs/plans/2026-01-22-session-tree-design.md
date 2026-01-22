@@ -51,19 +51,19 @@ pub struct Session {
 
 ```
  cc-A                           [attached]
-   └─ 0:0  ~/A                  ● Claude (Working)     main +2
+   ▸ ● └─ 0:0  ~/A                  Claude (working)   (main) +2
 
  SCX                            [attached]
-   ├─ 0:0  ~/work/contimex      ○ ssh
-   ├─ 0:1  ~/work/contimex      ○ ssh
-   └─ 1:0  ~/work/contimex      ○ ssh
+     · ├─ 0:0  ~/work/contimex                         (master) *
+     · ├─ 0:1  ~/work/contimex                         (master) *
+     · └─ 1:0  ~/work/contimex                         (master) *
 
  cc-dippy-dev                   [attached]
-   └─ 0:0  ~/work/ai/...        ● Claude (Waiting)     main
+     ◐ └─ 0:0  ~/work/ai/...        Claude (input)     (main)
 ```
 
-- `●` = AI tool detected
-- `○` = no AI tool
+- `·` = non-AI pane
+- `○` = AI idle, `◐` = AI waiting input, `●` = AI working
 - `0:0` = window:pane index
 
 ## Keys
@@ -72,17 +72,57 @@ pub struct Session {
 - `f` → toggle filter "AI tools only"
 - Rest same as fork (n=new, d=delete, r=rename, ...)
 
-## Implementation Changes
+## Implementation Status
 
-**From fork, modify:**
-1. `tmux.rs` - add `list_sessions()` returning all sessions with panes
-2. `session.rs` - add `Session` struct alongside `ClaudeInstance`
-3. `detection/` - new module with trait-based detectors
-4. `ui/` - tree view instead of flat list
-5. Add filter toggle (`f` key)
+### Phase 1: Detection Module - DONE (commit 5b3470f)
+- [x] `detection/` - new module with ToolDetector trait, ClaudeDetector
+- [x] `session.rs` - Session/Pane structs with detected_tool field
+- [x] `tmux.rs` - list_sessions() returning all sessions, content-based detection
 
-**Keep from fork:**
-- Background loading
+### Phase 2: Tree View UI - DONE
+1. **`src/app/mod.rs`** - Data model change:
+   - [x] Replace `instances: Vec<ClaudeInstance>` with `sessions: Vec<Session>`
+   - [x] Add `show_ai_only: bool` for filter toggle (default: true)
+   - [x] Flat pane index for selection, `visible_panes()` returns filtered list
+   - [x] `selected_pane()` returns `SelectedPane<'_>`
+   - [x] `toggle_ai_only_filter()` method added
+   - [x] Background loading uses `list_sessions()`
+   - [x] Removed legacy ClaudeInstance code
+
+2. **`src/ui/mod.rs`** - Tree view rendering:
+   - [x] Session header rows with `[attached]` indicator
+   - [x] Pane rows with tree indent `└─ 0:0 ~/path ● Claude (status) branch`
+   - [x] Non-AI panes: `○` symbol instead of status
+   - [x] Status bar shows session/pane counts and AI filter state
+
+3. **`src/input.rs`** - Input handling:
+   - [x] `f` key toggles AI-only filter
+
+### Preserved from fork:
+- Background loading pattern
 - Git context detection
 - Improved UI colors
 - Pane capture logic
+
+### Phase 3: UI Polish - DONE
+
+1. **Column alignment** - DONE
+   - [x] Status symbol (●/○/◐) moved to FIRST column position
+   - [x] Fixed-width path column (28 chars, truncated with `…` if needed)
+   - [x] Tool name and git branch properly aligned
+
+2. **Tree structure** - DONE
+   - [x] `├─` for non-last panes, `└─` for last pane in session
+
+3. **Current layout:**
+   ```
+   session-name [attached]
+     ▸ ○ ├─ 0:0  ~/path/to/dir          Claude (idle)    (branch) *
+       · └─ 1:0  ~/other/path                             (main)
+   ```
+   - `·` = non-AI pane
+   - `○` = AI idle, `◐` = AI waiting input, `●` = AI working
+
+### Future Ideas (not in scope)
+
+- **Filter for "needs attention"** - show only AI panes that need input (Working or WaitingInput status)

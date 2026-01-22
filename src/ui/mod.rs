@@ -16,14 +16,16 @@ use ratatui::{
     widgets::{Clear, List, ListItem, Paragraph, StatefulWidget},
     Frame,
 };
-use unicode_width::UnicodeWidthStr;
-
 use crate::app::{App, LoadingState, Mode};
-use crate::session::ClaudeCodeStatus;
+use crate::detection::ToolStatus;
+use crate::session::SelectedPane;
 
 /// Render the application UI
 pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
+
+    // Clear entire frame first to prevent any stale content
+    frame.render_widget(Clear, area);
 
     // Calculate preview height (roughly 50% of available space, min 8, max 20 lines)
     let available_height = area.height.saturating_sub(4); // minus header, status, footer
@@ -144,27 +146,31 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_session_list(frame: &mut Frame, app: &mut App, area: Rect) {
+    // Clear the area first to prevent stale content when list shrinks
+    frame.render_widget(Clear, area);
+
     // Compute scroll state values before borrowing for items
     let selected_index = app.compute_flat_list_index();
     let total_items = app.compute_total_list_items();
     let visible_height = area.height as usize;
 
     // Take scroll_state out of app to avoid borrow conflicts
-    // (items building borrows app immutably, scroll_state needs mutable access)
     let mut scroll_state = std::mem::take(&mut app.scroll_state);
 
-    let filtered = app.filtered_instances();
+    let visible_panes = app.visible_panes();
 
-    if filtered.is_empty() {
+    if visible_panes.is_empty() {
         let empty_msg = match app.loading_state {
             LoadingState::NotStarted | LoadingState::LoadingInstances => {
-                "Loading Claude Code instances..."
+                "Loading sessions..."
             }
             LoadingState::LoadingGitContexts | LoadingState::Complete => {
-                if app.filter.is_empty() {
-                    "No Claude Code instances found. Press 'n' to create a new session."
+                if app.filter.is_empty() && app.show_ai_only {
+                    "No AI tool panes found. Press 'f' to show all panes, or 'n' to create a new session."
+                } else if app.filter.is_empty() {
+                    "No sessions found. Press 'n' to create a new session."
                 } else {
-                    "No instances match the filter."
+                    "No panes match the filter."
                 }
             }
         };
@@ -172,66 +178,96 @@ fn render_session_list(frame: &mut Frame, app: &mut App, area: Rect) {
             .style(Style::default().fg(Color::DarkGray))
             .alignment(Alignment::Center);
         frame.render_widget(paragraph, area);
-        // Put scroll_state back before returning
         app.scroll_state = scroll_state;
         return;
     }
 
-    // Calculate column widths based on display name (session:window.pane)
-    let max_name_len = filtered
-        .iter()
-        .map(|inst| inst.display_name().width())
-        .max()
-        .unwrap_or(10)
-        .max(10);
-
     let mut items: Vec<ListItem> = Vec::new();
+    let mut current_session: Option<&str> = None;
 
-    for (i, instance) in filtered.iter().enumerate() {
+    // Pre-compute which panes are last in their session for tree rendering
+    let mut is_last_in_session: Vec<bool> = vec![false; visible_panes.len()];
+    for i in 0..visible_panes.len() {
+        let is_last = if i + 1 >= visible_panes.len() {
+            true // Last pane overall
+        } else {
+            // Check if next pane is in a different session
+            visible_panes[i].session.name != visible_panes[i + 1].session.name
+        };
+        is_last_in_session[i] = is_last;
+    }
+
+    for (i, sp) in visible_panes.iter().enumerate() {
+        // Render session header when we enter a new session
+        if current_session != Some(&sp.session.name) {
+            current_session = Some(&sp.session.name);
+
+            // Session header row
+            let attached_indicator = if sp.session.attached {
+                "[attached]"
+            } else {
+                ""
+            };
+
+            let header_line = Line::from(vec![
+                Span::styled(
+                    format!(" {} ", sp.session.name),
+                    Style::default()
+                        .fg(Color::Rgb(215, 119, 87)) // Claude Code orange
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    attached_indicator,
+                    Style::default().fg(Color::DarkGray),
+                ),
+            ]);
+            items.push(ListItem::new(header_line));
+        }
+
         let is_selected = i == app.selected;
         let is_current = app
             .current_pane
             .as_ref()
-            .is_some_and(|c| c == &instance.tmux_target());
+            .is_some_and(|c| c == &sp.tmux_target());
 
-        // Show ▾ when action menu is open for this instance, ▸ when selected but collapsed
+        // Show ▾ when action menu is open, ▸ when selected but collapsed
         let is_expanded = is_selected && matches!(app.mode, Mode::ActionMenu);
         let marker = if is_selected {
-            if is_expanded {
-                "▾"
-            } else {
-                "▸"
-            }
+            if is_expanded { "▾" } else { "▸" }
         } else {
             " "
         };
-        let status = &instance.status;
 
-        // Colors based on status for non-selected lines
-        let (status_color, line_color) = if is_selected {
-            (Color::White, Color::White)
+        // Determine status display based on detected tool
+        let (status_symbol, status_label, status_color) = if let Some(tool) = &sp.pane.detected_tool {
+            let status = tool.status;
+            let color = if is_selected {
+                Color::White
+            } else {
+                match status {
+                    ToolStatus::WaitingInput => Color::Rgb(229, 192, 123), // Yellow/Gold
+                    ToolStatus::Working => Color::Rgb(152, 195, 121),     // Green
+                    ToolStatus::Idle => Color::Rgb(153, 153, 153),        // Medium gray
+                    ToolStatus::Unknown => Color::Rgb(102, 102, 102),     // Dark gray
+                }
+            };
+            (
+                match status {
+                    ToolStatus::Idle => "○",
+                    ToolStatus::Working => "●",
+                    ToolStatus::WaitingInput => "◐",
+                    ToolStatus::Unknown => "?",
+                },
+                format!("{} ({})", tool.tool_type.name(), status.label()),
+                color,
+            )
         } else {
-            match status {
-                ClaudeCodeStatus::WaitingInput => {
-                    let c = Color::Rgb(229, 192, 123); // #E5C07B - Yellow/Gold, most visible
-                    (c, c)
-                }
-                ClaudeCodeStatus::Working => {
-                    let c = Color::Rgb(152, 195, 121); // #98C379 - Green, active
-                    (c, c)
-                }
-                ClaudeCodeStatus::Unknown => {
-                    let c = Color::Rgb(102, 102, 102); // #666666 - Medium gray
-                    (c, c)
-                }
-                ClaudeCodeStatus::Idle => {
-                    let c = Color::Rgb(153, 153, 153); // #999999 - Medium gray, low priority
-                    (c, c)
-                }
-            }
+            // No AI tool - use different symbol to distinguish from AI panes
+            let color = if is_selected { Color::White } else { Color::DarkGray };
+            ("·", String::new(), color)
         };
 
-        let path_color = line_color;
+        let line_color = if is_selected { Color::White } else { status_color };
 
         let name_style = if is_selected {
             Style::default()
@@ -244,36 +280,21 @@ fn render_session_list(frame: &mut Frame, app: &mut App, area: Rect) {
         };
 
         // Build git info spans
-        let git_spans = if let Some(ref git) = instance.git_context {
-            let (open, close) = if git.is_worktree {
-                ("[", "]")
-            } else {
-                ("(", ")")
-            };
-            let git_color = if is_selected {
-                Color::White
-            } else {
-                Color::Rgb(215, 119, 87) // Claude Code orange #D77757
-            };
+        let git_spans = if let Some(ref git) = sp.pane.git_context {
+            let (open, close) = if git.is_worktree { ("[", "]") } else { ("(", ")") };
+            let git_color = if is_selected { Color::White } else { Color::Rgb(215, 119, 87) };
 
-            // Show status indicators: + for staged, * for unstaged
             let mut status_str = String::new();
-            if git.has_staged {
-                status_str.push('+');
-            }
-            if git.has_unstaged {
-                status_str.push('*');
-            }
+            if git.has_staged { status_str.push('+'); }
+            if git.has_unstaged { status_str.push('*'); }
+
             let status_spans = if !status_str.is_empty() {
                 let color = if git.has_staged && !git.has_unstaged {
-                    Color::Green // Only staged = green
+                    Color::Green
                 } else {
-                    Color::Yellow // Mixed state = yellow
+                    Color::Yellow
                 };
-                vec![Span::styled(
-                    format!(" {}", status_str),
-                    Style::default().fg(color),
-                )]
+                vec![Span::styled(format!(" {}", status_str), Style::default().fg(color))]
             } else {
                 vec![]
             };
@@ -287,27 +308,43 @@ fn render_session_list(frame: &mut Frame, app: &mut App, area: Rect) {
             spans.extend(status_spans);
             spans
         } else if app.loading_state == LoadingState::LoadingGitContexts {
-            // Show loading placeholder while git contexts are being loaded
             vec![Span::styled(" (...)", Style::default().fg(Color::DarkGray))]
         } else {
             vec![]
         };
 
+        // Build pane row with tree structure indent
+        // Layout: "   ▸ ● ├─ 0:0  ~/path                   Claude (idle)    (branch) *"
+        let pane_index_str = format!("{}:{}", sp.pane.window_index, sp.pane.pane_index);
+        let tree_char = if is_last_in_session[i] { "└─" } else { "├─" };
+
+        // Format path with fixed width (28 chars, truncate if needed)
+        let path_display = sp.pane.display_path();
+        let path_formatted = if path_display.len() > 28 {
+            format!("…{}", &path_display[path_display.len()-27..])
+        } else {
+            format!("{:<28}", path_display)
+        };
+
         let mut line_spans = vec![
-            Span::raw(format!(" {} ", marker)),
+            Span::raw(format!("   {} ", marker)), // Selection marker
+            Span::styled(status_symbol, Style::default().fg(status_color)), // Status first!
+            Span::raw(" "),
+            Span::styled(format!("{} ", tree_char), Style::default().fg(Color::DarkGray)),
             Span::styled(
-                format!("{:<width$}", instance.display_name(), width = max_name_len),
+                format!("{:<5}", pane_index_str),
                 name_style,
             ),
-            Span::raw("  "),
-            Span::styled(status.symbol(), Style::default().fg(status_color)),
             Span::raw(" "),
             Span::styled(
-                format!("{:<8}", status.label()),
+                path_formatted,
+                Style::default().fg(if is_selected { Color::White } else { Color::Gray }),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                format!("{:<16}", status_label),
                 Style::default().fg(status_color),
             ),
-            Span::raw("  "),
-            Span::styled(instance.display_path(), Style::default().fg(path_color)),
         ];
         line_spans.extend(git_spans);
 
@@ -324,53 +361,44 @@ fn render_session_list(frame: &mut Frame, app: &mut App, area: Rect) {
 
         items.push(ListItem::new(line).style(style));
 
-        // Show expanded content when in action menu mode for this instance
+        // Show expanded content when in action menu mode
         if is_expanded {
-            render_expanded_instance_content(app, instance, &mut items);
+            render_expanded_pane_content(app, &sp, &mut items);
         }
     }
 
     // Scope the list rendering so borrows are released before we restore scroll_state
     {
         let list = List::new(items);
-
-        // Update scroll state with centered scrolling behavior
         let list_state = scroll_state.update(selected_index, total_items, visible_height);
-
-        // Render with stateful widget for proper scrolling
         StatefulWidget::render(list, area, frame.buffer_mut(), list_state);
     }
 
-    // Put scroll_state back into app (list borrows are now released)
     app.scroll_state = scroll_state;
 }
 
-/// Render the expanded content for an instance in action menu mode
-fn render_expanded_instance_content<'a>(
+/// Render the expanded content for a pane in action menu mode
+fn render_expanded_pane_content<'a>(
     app: &'a App,
-    instance: &'a crate::session::ClaudeInstance,
+    sp: &SelectedPane<'a>,
     items: &mut Vec<ListItem<'a>>,
 ) {
     let label_style = Style::default().fg(Color::DarkGray);
     let value_style = Style::default().fg(Color::White);
 
-    // Instance metadata row
-    let attached_str = if instance.session_attached {
-        "yes"
-    } else {
-        "no"
-    };
+    // Pane metadata row
+    let attached_str = if sp.session.attached { "yes" } else { "no" };
 
     let meta_line = Line::from(vec![
         Span::raw("     "),
         Span::styled("session: ", label_style),
-        Span::styled(&instance.session_name, value_style),
+        Span::styled(&sp.session.name, value_style),
         Span::raw("  "),
         Span::styled("window: ", label_style),
-        Span::styled(&instance.window_name, value_style),
+        Span::styled(&sp.pane.window_name, value_style),
         Span::raw("  "),
         Span::styled("pane: ", label_style),
-        Span::styled(format!("{}", instance.pane_index), value_style),
+        Span::styled(format!("{}", sp.pane.pane_index), value_style),
         Span::raw("  "),
         Span::styled("attached: ", label_style),
         Span::styled(attached_str, value_style),
@@ -378,7 +406,7 @@ fn render_expanded_instance_content<'a>(
     items.push(ListItem::new(meta_line));
 
     // Git metadata row (if available)
-    if let Some(ref git) = instance.git_context {
+    if let Some(ref git) = sp.pane.git_context {
         let mut git_spans = vec![
             Span::raw("     "),
             Span::styled("branch: ", label_style),
@@ -557,9 +585,14 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
 
 fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let (working, waiting, _idle) = app.status_counts();
-    let total = app.instances.len();
+    let (total_sessions, total_panes) = app.total_counts();
+    let visible_panes = app.visible_panes().len();
 
-    let mut parts = vec![format!("{} instances", total)];
+    let mut parts = vec![format!("{} sessions, {} panes", total_sessions, total_panes)];
+
+    if app.show_ai_only {
+        parts.push(format!("{} AI panes", visible_panes));
+    }
 
     if working > 0 {
         parts.push(format!("{} working", working));
@@ -587,7 +620,13 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         String::new()
     };
 
-    let text = format!("  {}{}", status, filter_info);
+    let ai_only_indicator = if app.show_ai_only {
+        " │ [AI only]"
+    } else {
+        " │ [all panes]"
+    };
+
+    let text = format!("  {}{}{}", status, filter_info, ai_only_indicator);
 
     let bar = Paragraph::new(text).style(Style::default().fg(Color::DarkGray));
 
@@ -597,7 +636,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     let hints = match app.mode {
         Mode::Normal => {
-            "  ? help  jk navigate  l actions  ⏎ switch  n new  K kill  R reload  / filter  q quit"
+            "  ? help  jk navigate  l actions  ⏎ switch  n new  K kill  R reload  f toggle-AI  / filter  q quit"
         }
         Mode::ActionMenu => "  jk navigate  ⏎/l select  h/esc back  q quit",
         Mode::Filter { .. } => "  ⏎ apply  esc cancel",

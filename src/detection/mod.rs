@@ -15,12 +15,6 @@ impl ToolType {
             ToolType::Claude => "Claude",
         }
     }
-
-    pub fn symbol(&self) -> &'static str {
-        match self {
-            ToolType::Claude => "●",
-        }
-    }
 }
 
 /// Status of an AI tool
@@ -58,6 +52,7 @@ pub struct DetectedTool {
 /// Trait for AI tool detectors
 pub trait ToolDetector: Send + Sync {
     /// Name of the tool this detector handles
+    #[allow(dead_code)]
     fn name(&self) -> &'static str;
 
     /// Detect if this tool is present in the pane content

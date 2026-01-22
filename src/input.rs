@@ -66,6 +66,11 @@ fn handle_normal_mode(app: &mut App, key: KeyEvent) {
             app.start_filter();
         }
 
+        // Toggle AI-only filter
+        KeyCode::Char('f') => {
+            app.toggle_ai_only_filter();
+        }
+
         // Clear filter
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.clear_filter();
