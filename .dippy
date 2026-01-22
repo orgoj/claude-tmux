@@ -10,5 +10,8 @@ allow tmux display-message -t ct-test *
 allow tmux list-sessions *
 allow tmux list-panes *
 allow tmux list-windows *
+allow tmux has-session *
 
 allow tee ./tmp/*
+
+allow .flow/bin/flowctl *

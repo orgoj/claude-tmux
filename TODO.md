@@ -1,7 +1,7 @@
 # TODO - claude-tmux
 
-**Last Updated**: 2026-01-22 16:40
-**Session**: fa350a71-b06a-4a08-a316-a7f49c599a6e
+**Last Updated**: 2026-01-22 20:45
+**Session**: ce42b2b2-688b-4126-8564-77da29e18d01
 
 ## Priority 1: Code Duplication Refactor (Technical Debt)
 
@@ -12,21 +12,19 @@
 ### Critical (Must Fix Before Next Release)
 
 #### 1. Unify Pane Capture Methods
-**Problem**: 3 metody pro capture pane content s různými flags:
-- `capture_pane()` - public, s `-J -e` flags
-- `capture_pane_content()` - private, BEZ `-J -e` flags (inconsistent!)
-- `prepare_pane_content()` - post-processing (duplikuje trimming logic)
+**Status**: ✅ **COMPLETED** (2026-01-22)
 
-**Solution**:
-```rust
-// Keep ONE method:
-pub fn capture_pane(id: &str, lines: usize, strip: bool) -> Result<String>
+**Summary**: Removed `capture_pane_content()` duplication, kept `prepare_pane_content()` as UI helper.
 
-// Remove capture_pane_content() - use capture_pane(id, usize::MAX, false)
-// Integrate prepare_pane_content() logic into capture_pane()
-```
+**Changes**:
+- Replaced `capture_pane_content()` call with `capture_pane(&pane_id, usize::MAX, false)`
+- Removed redundant `capture_pane_content()` method (lines 268-280)
+- Kept `prepare_pane_content()` (UI layer helper - different concern)
+- Unified capture uses `-J -e` flags consistently
 
-**Files**: `src/tmux.rs` lines 97-133, 268-294
+**Testing**: Session preview verified in ct-multi (5 windows) - all working ✅
+
+**Reference**: `.flow/plans/refactor-pane-capture-duplication.md`, epic fn-1-c3b
 
 ---
 

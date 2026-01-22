@@ -12,6 +12,35 @@
 - temporary files: use ./tmp/ in project, never system /tmp/ (gets auto-deleted)
 - bash commands: relative paths MUST start with ./ (hook requirement)
 
+### CRITICAL: Ratatui Documentation Available
+
+**ALWAYS consult ratatui documentation via rtfmbro MCP BEFORE implementing UI features!**
+
+Project uses **ratatui 0.29** - complete documentation is available:
+
+```bash
+# Get README with quickstart and examples:
+mcp__rtfmbro__get_readme package="ratatui/ratatui" version="==0.29" ecosystem="gh"
+
+# Get documentation tree:
+mcp__rtfmbro__get_documentation_tree package="ratatui/ratatui" version="==0.29" ecosystem="gh"
+
+# Read specific docs (CHANGELOG, examples/README.md, etc.):
+mcp__rtfmbro__read_files package="ratatui/ratatui" version="==0.29" ecosystem="gh" requests=[...]
+```
+
+**Key documentation sources:**
+- README.md (379 lines) - quickstart, layout, widgets, styling
+- examples/README.md (478 lines) - all widget examples with code
+- CHANGELOG.md - breaking changes and new features
+
+**MANDATORY workflow:**
+1. Before implementing ANY UI feature → check examples/README.md for relevant example
+2. Before using new widget/layout → read README.md for API patterns
+3. When stuck → check CHANGELOG.md for version 0.29 changes
+
+**Reason:** Prevents implementing outdated patterns, leverages official examples, ensures best practices.
+
 ### CRITICAL: tmux Command Specifics
 
 **ALWAYS verify tmux commands return what you expect!**
@@ -241,3 +270,27 @@ render_session_preview() → show N boxes side-by-side
 3. ✅ Build release and test again
 4. ✅ Update relevant docs/plans with findings
 5. ✅ Run `cargo clippy` and fix warnings
+
+<!-- BEGIN FLOW-NEXT -->
+## Flow-Next
+
+This project uses Flow-Next for task tracking. Use `.flow/bin/flowctl` instead of markdown TODOs or TodoWrite.
+
+**Quick commands:**
+```bash
+.flow/bin/flowctl list                # List all epics + tasks
+.flow/bin/flowctl epics               # List all epics
+.flow/bin/flowctl tasks --epic fn-N   # List tasks for epic
+.flow/bin/flowctl ready --epic fn-N   # What's ready
+.flow/bin/flowctl show fn-N.M         # View task
+.flow/bin/flowctl start fn-N.M        # Claim task
+.flow/bin/flowctl done fn-N.M --summary-file s.md --evidence-json e.json
+```
+
+**Rules:**
+- Use `.flow/bin/flowctl` for ALL task tracking
+- Do NOT create markdown TODOs or use TodoWrite
+- Re-anchor (re-read spec + status) before every task
+
+**More info:** `.flow/bin/flowctl --help` or read `.flow/usage.md`
+<!-- END FLOW-NEXT -->

@@ -382,7 +382,7 @@ fn render_session_list(frame: &mut Frame, app: &mut App, area: Rect) {
 
         // Show expanded content when in action menu mode
         if is_expanded {
-            render_expanded_pane_content(app, &sp, &mut items);
+            render_expanded_pane_content(app, sp, &mut items);
         }
     }
 
