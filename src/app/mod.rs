@@ -172,6 +172,8 @@ impl App {
             session_preview_cache: std::collections::HashMap::new(),
         };
 
+        // Select first visible item by default
+        app.select_first_item();
         app.update_preview();
         Ok(app)
     }
@@ -277,6 +279,10 @@ impl App {
                 LoadingMessage::Sessions(sessions) => {
                     self.sessions = sessions;
                     self.loading_state = LoadingState::LoadingGitContexts;
+                    // Select first item when sessions are loaded
+                    if self.selected.is_none() {
+                        self.select_first_item();
+                    }
                     should_update_preview = true;
                 }
                 LoadingMessage::GitContext {
@@ -407,6 +413,16 @@ impl App {
     /// Refresh the session list (shows "Refreshed" message)
     pub fn refresh(&mut self) {
         self.clear_messages();
+
+        // Clear session preview cache for the selected session (if any)
+        if let Some(Selection::Session(session_name)) = &self.selected {
+            let session_name = session_name.clone();
+            self.clear_session_cache(&session_name);
+        } else {
+            // If no specific session selected, clear all caches
+            self.clear_all_session_caches();
+        }
+
         if self.refresh_sessions() {
             self.message = Some("Refreshed".to_string());
         }
@@ -565,6 +581,17 @@ impl App {
             }
             Some(Selection::Session(_)) => None,
             None => None,
+        }
+    }
+
+    /// Select the first visible item (used during initialization)
+    fn select_first_item(&mut self) {
+        let items = self.visible_tree_items();
+        if let Some(first) = items.first() {
+            self.selected = Some(match first {
+                TreeItem::Session { name, .. } => Selection::Session(name.clone()),
+                TreeItem::Pane { id, .. } => Selection::Pane(id.clone()),
+            });
         }
     }
 
