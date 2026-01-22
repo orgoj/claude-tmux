@@ -620,13 +620,9 @@ fn render_pane_box(frame: &mut Frame, pane: &crate::app::PaneCapture, area: Rect
         for (i, line) in lines.iter().enumerate() {
             let y = start_y + i as u16;
             if y >= inner.y && y < inner.bottom() {
-                // Truncate line if too wide
+                // Truncate line if too wide (unicode-safe)
                 let max_width = inner.width as usize;
-                let display_line = if line.len() > max_width {
-                    &line[..max_width]
-                } else {
-                    line
-                };
+                let display_line: String = line.chars().take(max_width).collect();
 
                 let para = Paragraph::new(display_line);
                 frame.render_widget(
