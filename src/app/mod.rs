@@ -32,6 +32,23 @@ pub enum Selection {
     Pane(String),
 }
 
+/// Tree item representing a navigable element in the session/pane tree
+#[derive(Debug, Clone)]
+pub enum TreeItem {
+    /// Session header
+    Session {
+        name: String,
+        attached: bool,
+    },
+    /// Pane under a session
+    Pane {
+        id: String,
+        session_name: String,
+        window_index: usize,
+        pane_index: usize,
+    },
+}
+
 /// Data captured from a single pane for session preview
 #[derive(Debug, Clone)]
 pub struct PaneCapture {
@@ -451,6 +468,69 @@ impl App {
         result
     }
 
+    /// Get visible tree items (sessions + panes) for navigation
+    pub fn visible_tree_items(&self) -> Vec<TreeItem> {
+        let mut items = Vec::new();
+        let filter_lower = self.filter.to_lowercase();
+
+        for session in &self.sessions {
+            // Check if this session has any visible panes
+            let has_visible_panes = session.panes.iter().any(|pane| {
+                // Apply AI-only filter
+                if self.show_ai_only && !pane.has_ai_tool() {
+                    return false;
+                }
+
+                // Apply text filter
+                if !self.filter.is_empty() {
+                    let matches = session.name.to_lowercase().contains(&filter_lower)
+                        || pane.display_path().to_lowercase().contains(&filter_lower)
+                        || pane.window_name.to_lowercase().contains(&filter_lower);
+                    return matches;
+                }
+
+                true
+            });
+
+            if !has_visible_panes {
+                continue;
+            }
+
+            // Add session header
+            items.push(TreeItem::Session {
+                name: session.name.clone(),
+                attached: session.attached,
+            });
+
+            // Add visible panes
+            for pane in &session.panes {
+                // Apply AI-only filter
+                if self.show_ai_only && !pane.has_ai_tool() {
+                    continue;
+                }
+
+                // Apply text filter
+                if !self.filter.is_empty() {
+                    let matches = session.name.to_lowercase().contains(&filter_lower)
+                        || pane.display_path().to_lowercase().contains(&filter_lower)
+                        || pane.window_name.to_lowercase().contains(&filter_lower);
+                    if !matches {
+                        continue;
+                    }
+                }
+
+                items.push(TreeItem::Pane {
+                    id: pane.id.clone(),
+                    session_name: session.name.clone(),
+                    window_index: pane.window_index,
+                    pane_index: pane.pane_index,
+                });
+            }
+        }
+
+        items
+    }
+
     /// Get flat index from Selection (temporary bridge for migration)
     fn selection_to_index(&self, selection: &Selection) -> Option<usize> {
         match selection {
@@ -488,32 +568,78 @@ impl App {
         }
     }
 
-    /// Move selection up
+    /// Move selection up (tree-based navigation)
     pub fn select_prev(&mut self) {
-        let count = self.visible_panes().len();
-        if count == 0 {
+        let items = self.visible_tree_items();
+        if items.is_empty() {
             return;
         }
 
-        let current_idx = self.selected_index().unwrap_or(0);
-        if current_idx > 0 {
-            self.selected = self.index_to_selection(current_idx - 1);
-            self.update_preview();
-        }
+        // Find current position in tree
+        let current_idx = match &self.selected {
+            Some(Selection::Session(name)) => {
+                items.iter().position(|item| {
+                    matches!(item, TreeItem::Session { name: n, .. } if n == name)
+                })
+            }
+            Some(Selection::Pane(id)) => {
+                items.iter().position(|item| {
+                    matches!(item, TreeItem::Pane { id: i, .. } if i == id)
+                })
+            }
+            None => None,
+        };
+
+        let next_idx = match current_idx {
+            Some(idx) if idx > 0 => idx - 1,
+            None if !items.is_empty() => 0, // No selection, go to first item
+            _ => return, // Already at top
+        };
+
+        // Update selection based on new position
+        self.selected = Some(match &items[next_idx] {
+            TreeItem::Session { name, .. } => Selection::Session(name.clone()),
+            TreeItem::Pane { id, .. } => Selection::Pane(id.clone()),
+        });
+
+        self.update_preview();
     }
 
-    /// Move selection down
+    /// Move selection down (tree-based navigation)
     pub fn select_next(&mut self) {
-        let count = self.visible_panes().len();
-        if count == 0 {
+        let items = self.visible_tree_items();
+        if items.is_empty() {
             return;
         }
 
-        let current_idx = self.selected_index().unwrap_or(0);
-        if current_idx < count - 1 {
-            self.selected = self.index_to_selection(current_idx + 1);
-            self.update_preview();
-        }
+        // Find current position in tree
+        let current_idx = match &self.selected {
+            Some(Selection::Session(name)) => {
+                items.iter().position(|item| {
+                    matches!(item, TreeItem::Session { name: n, .. } if n == name)
+                })
+            }
+            Some(Selection::Pane(id)) => {
+                items.iter().position(|item| {
+                    matches!(item, TreeItem::Pane { id: i, .. } if i == id)
+                })
+            }
+            None => None,
+        };
+
+        let next_idx = match current_idx {
+            Some(idx) if idx + 1 < items.len() => idx + 1,
+            None if !items.is_empty() => 0, // No selection, go to first item
+            _ => return, // Already at bottom
+        };
+
+        // Update selection based on new position
+        self.selected = Some(match &items[next_idx] {
+            TreeItem::Session { name, .. } => Selection::Session(name.clone()),
+            TreeItem::Pane { id, .. } => Selection::Pane(id.clone()),
+        });
+
+        self.update_preview();
     }
 
     /// Switch to the selected pane
@@ -544,10 +670,10 @@ impl App {
     // Action menu
     // =========================================================================
 
-    /// Enter the action menu for the selected pane
+    /// Enter the action menu for the selected item (session or pane)
     pub fn enter_action_menu(&mut self) {
         self.clear_messages();
-        if self.selected_pane().is_some() {
+        if self.selected.is_some() {
             self.compute_actions();
             self.mode = Mode::ActionMenu;
         }
@@ -584,8 +710,15 @@ impl App {
         }
     }
 
-    /// Compute available actions for the selected pane
+    /// Compute available actions for the selected item (session or pane)
     fn compute_actions(&mut self) {
+        // For session selection, provide session-specific actions (TODO: implement)
+        if matches!(&self.selected, Some(Selection::Session(_))) {
+            self.available_actions = vec![];
+            self.pr_info = None;
+            return;
+        }
+
         // Extract data we need from the pane first to avoid borrow conflicts
         let pane_data = self.selected_pane().map(|sp| {
             (

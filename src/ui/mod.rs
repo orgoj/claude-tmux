@@ -202,6 +202,10 @@ fn render_session_list(frame: &mut Frame, app: &mut App, area: Rect) {
         if current_session != Some(&sp.session.name) {
             current_session = Some(&sp.session.name);
 
+            // Check if session header is selected
+            let session_selected = app.selected.as_ref()
+                .is_some_and(|sel| matches!(sel, crate::app::Selection::Session(name) if name == &sp.session.name));
+
             // Session header row
             let attached_indicator = if sp.session.attached {
                 "[attached]"
@@ -209,16 +213,26 @@ fn render_session_list(frame: &mut Frame, app: &mut App, area: Rect) {
                 ""
             };
 
+            let base_style = if session_selected {
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(Color::Rgb(215, 119, 87)) // Claude Code orange
+                    .add_modifier(Modifier::BOLD)
+            };
+
             let header_line = Line::from(vec![
-                Span::styled(
-                    format!(" {} ", sp.session.name),
-                    Style::default()
-                        .fg(Color::Rgb(215, 119, 87)) // Claude Code orange
-                        .add_modifier(Modifier::BOLD),
-                ),
+                Span::styled(format!(" {} ", sp.session.name), base_style),
                 Span::styled(
                     attached_indicator,
-                    Style::default().fg(Color::DarkGray),
+                    if session_selected {
+                        Style::default().bg(Color::DarkGray).fg(Color::White)
+                    } else {
+                        Style::default().fg(Color::DarkGray)
+                    }
                 ),
             ]);
             items.push(ListItem::new(header_line));
