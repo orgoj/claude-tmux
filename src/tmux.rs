@@ -1,153 +1,27 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 
 use anyhow::{Context, Result};
 
-use crate::detection::detect_status;
+use crate::detection::detect_tool;
 use crate::git::GitContext;
-use crate::session::{ClaudeCodeStatus, ClaudeInstance, Pane};
+use crate::session::{ClaudeCodeStatus, ClaudeInstance, Pane, Session};
 
 /// Wrapper for tmux command execution
 pub struct Tmux;
 
 impl Tmux {
     /// List all Claude Code instances across all tmux sessions
+    /// Uses content-based detection instead of process detection
     pub fn list_claude_instances() -> Result<Vec<ClaudeInstance>> {
-        // Get list of sessions
-        let output = Command::new("tmux")
-            .args([
-                "list-sessions",
-                "-F",
-                "#{session_name}\t#{session_attached}",
-            ])
-            .output()
-            .context("Failed to execute tmux list-sessions")?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.contains("no server running") || stderr.contains("no sessions") {
-                return Ok(Vec::new());
-            }
-            anyhow::bail!("tmux list-sessions failed: {}", stderr);
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-
-        // Collect all panes from all sessions
-        let mut all_panes: Vec<(String, bool, Pane)> = Vec::new(); // (session_name, attached, pane)
-
-        for line in stdout.lines() {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 2 {
-                let session_name = parts[0].to_string();
-                let attached = parts[1] == "1";
-
-                // Get all panes for this session
-                let panes = Self::list_panes(&session_name).unwrap_or_default();
-                for pane in panes {
-                    all_panes.push((session_name.clone(), attached, pane));
-                }
-            }
-        }
-
-        // Collect all pane PIDs
-        let all_pane_pids: Vec<u32> = all_panes
-            .iter()
-            .filter(|(_, _, pane)| pane.pid > 0)
-            .map(|(_, _, pane)| pane.pid)
-            .collect();
-
-        // Find which panes have Claude Code running
-        let panes_with_claude = Self::find_panes_with_claude(&all_pane_pids);
-
-        // Build ClaudeInstance for each pane with Claude
-        let mut instances: Vec<ClaudeInstance> = Vec::new();
-
-        for (session_name, attached, pane) in all_panes {
-            if panes_with_claude.contains(&pane.pid) {
-                // Detect Claude status
-                let status = Self::capture_pane(&pane.id, 15, true)
-                    .map(|content| detect_status(&content))
-                    .unwrap_or(ClaudeCodeStatus::Unknown);
-
-                // Detect git context
-                let git_context = GitContext::detect(&pane.current_path);
-
-                instances.push(ClaudeInstance {
-                    session_name,
-                    session_attached: attached,
-                    window_index: pane.window_index,
-                    window_name: pane.window_name,
-                    pane_id: pane.id,
-                    pane_index: pane.pane_index,
-                    working_directory: pane.current_path,
-                    status,
-                    git_context,
-                });
-            }
-        }
-
-        // Sort by: attached sessions first, then session name, then window index, then pane index
-        instances.sort_by(|a, b| {
-            b.session_attached
-                .cmp(&a.session_attached)
-                .then_with(|| a.session_name.cmp(&b.session_name))
-                .then_with(|| a.window_index.cmp(&b.window_index))
-                .then_with(|| a.pane_index.cmp(&b.pane_index))
-        });
-
-        Ok(instances)
-    }
-
-    /// List all panes in a session (across all windows)
-    fn list_panes(session: &str) -> Result<Vec<Pane>> {
+        // Get all panes in a single tmux call
         let output = Command::new("tmux")
             .args([
                 "list-panes",
-                "-t",
-                session,
-                "-s", // List all panes in all windows
+                "-a",
                 "-F",
-                "#{pane_id}\t#{pane_index}\t#{pane_pid}\t#{pane_current_path}\t#{window_index}\t#{window_name}",
-            ])
-            .output()
-            .context("Failed to execute tmux list-panes")?;
-
-        if !output.status.success() {
-            return Ok(Vec::new());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut panes = Vec::new();
-
-        for line in stdout.lines() {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 6 {
-                panes.push(Pane {
-                    id: parts[0].to_string(),
-                    pane_index: parts[1].parse().unwrap_or(0),
-                    pid: parts[2].parse().unwrap_or(0),
-                    current_path: PathBuf::from(parts[3]),
-                    window_index: parts[4].parse().unwrap_or(0),
-                    window_name: parts[5].to_string(),
-                });
-            }
-        }
-
-        Ok(panes)
-    }
-
-    /// List all panes across all sessions in a single tmux call
-    ///
-    /// This is more efficient than calling list_panes() for each session separately.
-    fn list_all_panes() -> Result<Vec<(String, bool, Pane)>> {
-        let output = Command::new("tmux")
-            .args([
-                "list-panes",
-                "-a", // All sessions, all windows
-                "-F",
-                "#{session_name}\t#{session_attached}\t#{pane_id}\t#{pane_index}\t#{pane_pid}\t#{pane_current_path}\t#{window_index}\t#{window_name}",
+                "#{session_name}\t#{session_attached}\t#{pane_id}\t#{pane_index}\t#{pane_current_path}\t#{window_index}\t#{window_name}",
             ])
             .output()
             .context("Failed to execute tmux list-panes -a")?;
@@ -161,67 +35,40 @@ impl Tmux {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut all_panes = Vec::new();
+        let mut instances: Vec<ClaudeInstance> = Vec::new();
 
         for line in stdout.lines() {
             let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 8 {
+            if parts.len() >= 7 {
                 let session_name = parts[0].to_string();
                 let attached = parts[1] == "1";
-                let pane = Pane {
-                    id: parts[2].to_string(),
-                    pane_index: parts[3].parse().unwrap_or(0),
-                    pid: parts[4].parse().unwrap_or(0),
-                    current_path: PathBuf::from(parts[5]),
-                    window_index: parts[6].parse().unwrap_or(0),
-                    window_name: parts[7].to_string(),
-                };
-                all_panes.push((session_name, attached, pane));
-            }
-        }
+                let pane_id = parts[2].to_string();
+                let pane_index: usize = parts[3].parse().unwrap_or(0);
+                let current_path = PathBuf::from(parts[4]);
+                let window_index: usize = parts[5].parse().unwrap_or(0);
+                let window_name = parts[6].to_string();
 
-        Ok(all_panes)
-    }
+                // Detect AI tool from pane content
+                if let Some(detected) = Self::capture_pane(&pane_id, 15, true)
+                    .ok()
+                    .and_then(|content| detect_tool(&content))
+                {
+                    // Only add if we detected an AI tool
+                    let status: ClaudeCodeStatus = detected.status.into();
+                    let git_context = GitContext::detect(&current_path);
 
-    /// List Claude instances without git context (for fast initial loading)
-    ///
-    /// This uses batch tmux commands for efficiency. Git context should be
-    /// loaded separately via GitContext::detect() in a background thread.
-    pub fn list_claude_instances_basic() -> Result<Vec<ClaudeInstance>> {
-        // Get all panes in a single tmux call
-        let all_panes = Self::list_all_panes()?;
-
-        // Collect all pane PIDs
-        let all_pane_pids: Vec<u32> = all_panes
-            .iter()
-            .filter(|(_, _, pane)| pane.pid > 0)
-            .map(|(_, _, pane)| pane.pid)
-            .collect();
-
-        // Find which panes have Claude Code running
-        let panes_with_claude = Self::find_panes_with_claude(&all_pane_pids);
-
-        // Build ClaudeInstance for each pane with Claude (without git context)
-        let mut instances: Vec<ClaudeInstance> = Vec::new();
-
-        for (session_name, attached, pane) in all_panes {
-            if panes_with_claude.contains(&pane.pid) {
-                // Detect Claude status
-                let status = Self::capture_pane(&pane.id, 15, true)
-                    .map(|content| detect_status(&content))
-                    .unwrap_or(ClaudeCodeStatus::Unknown);
-
-                instances.push(ClaudeInstance {
-                    session_name,
-                    session_attached: attached,
-                    window_index: pane.window_index,
-                    window_name: pane.window_name,
-                    pane_id: pane.id,
-                    pane_index: pane.pane_index,
-                    working_directory: pane.current_path,
-                    status,
-                    git_context: None, // Will be loaded separately
-                });
+                    instances.push(ClaudeInstance {
+                        session_name,
+                        session_attached: attached,
+                        window_index,
+                        window_name,
+                        pane_id,
+                        pane_index,
+                        working_directory: current_path,
+                        status,
+                        git_context,
+                    });
+                }
             }
         }
 
@@ -237,108 +84,165 @@ impl Tmux {
         Ok(instances)
     }
 
-    /// Get the process parent map (pid -> ppid) for all processes
-    fn get_process_parent_map() -> HashMap<u32, u32> {
-        let mut map = HashMap::new();
-
-        let output = Command::new("ps").args(["-eo", "pid,ppid"]).output().ok();
-
-        if let Some(output) = output {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                for line in stdout.lines().skip(1) {
-                    // Skip header
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    if parts.len() >= 2 {
-                        if let (Ok(pid), Ok(ppid)) =
-                            (parts[0].parse::<u32>(), parts[1].parse::<u32>())
-                        {
-                            map.insert(pid, ppid);
-                        }
-                    }
-                }
-            }
-        }
-
-        map
-    }
-
-    /// Get PIDs of all running claude processes
-    fn get_claude_pids() -> Vec<u32> {
-        let mut pids = Vec::new();
-
-        let output = Command::new("pgrep")
-            .args(["-f", "bin/claude"])
+    /// List Claude instances without git context (for fast initial loading)
+    pub fn list_claude_instances_basic() -> Result<Vec<ClaudeInstance>> {
+        let output = Command::new("tmux")
+            .args([
+                "list-panes",
+                "-a",
+                "-F",
+                "#{session_name}\t#{session_attached}\t#{pane_id}\t#{pane_index}\t#{pane_current_path}\t#{window_index}\t#{window_name}",
+            ])
             .output()
-            .ok();
+            .context("Failed to execute tmux list-panes -a")?;
 
-        if let Some(output) = output {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                for line in stdout.lines() {
-                    if let Ok(pid) = line.trim().parse::<u32>() {
-                        pids.push(pid);
-                    }
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("no server running") || stderr.contains("no sessions") {
+                return Ok(Vec::new());
+            }
+            anyhow::bail!("tmux list-panes -a failed: {}", stderr);
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut instances: Vec<ClaudeInstance> = Vec::new();
+
+        for line in stdout.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() >= 7 {
+                let session_name = parts[0].to_string();
+                let attached = parts[1] == "1";
+                let pane_id = parts[2].to_string();
+                let pane_index: usize = parts[3].parse().unwrap_or(0);
+                let current_path = PathBuf::from(parts[4]);
+                let window_index: usize = parts[5].parse().unwrap_or(0);
+                let window_name = parts[6].to_string();
+
+                // Detect AI tool from pane content
+                if let Some(detected) = Self::capture_pane(&pane_id, 15, true)
+                    .ok()
+                    .and_then(|content| detect_tool(&content))
+                {
+                    let status: ClaudeCodeStatus = detected.status.into();
+
+                    instances.push(ClaudeInstance {
+                        session_name,
+                        session_attached: attached,
+                        window_index,
+                        window_name,
+                        pane_id,
+                        pane_index,
+                        working_directory: current_path,
+                        status,
+                        git_context: None, // Loaded separately for performance
+                    });
                 }
             }
         }
 
-        pids
+        instances.sort_by(|a, b| {
+            b.session_attached
+                .cmp(&a.session_attached)
+                .then_with(|| a.session_name.cmp(&b.session_name))
+                .then_with(|| a.window_index.cmp(&b.window_index))
+                .then_with(|| a.pane_index.cmp(&b.pane_index))
+        });
+
+        Ok(instances)
     }
 
-    /// Find which pane_pids have a claude process as a descendant
-    fn find_panes_with_claude(pane_pids: &[u32]) -> HashSet<u32> {
-        let parent_map = Self::get_process_parent_map();
-        let claude_pids = Self::get_claude_pids();
-        let pane_pid_set: HashSet<u32> = pane_pids.iter().copied().collect();
+    /// List all tmux sessions with their panes (for future tree view)
+    pub fn list_sessions() -> Result<Vec<Session>> {
+        let output = Command::new("tmux")
+            .args([
+                "list-panes",
+                "-a",
+                "-F",
+                "#{session_name}\t#{session_attached}\t#{pane_id}\t#{pane_index}\t#{pane_current_path}\t#{window_index}\t#{window_name}",
+            ])
+            .output()
+            .context("Failed to execute tmux list-panes -a")?;
 
-        let mut panes_with_claude = HashSet::new();
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("no server running") || stderr.contains("no sessions") {
+                return Ok(Vec::new());
+            }
+            anyhow::bail!("tmux list-panes -a failed: {}", stderr);
+        }
 
-        // For each claude process, walk up the parent chain to find if it's under a pane_pid
-        for claude_pid in claude_pids {
-            let mut current = claude_pid;
-            let mut visited = HashSet::new();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut sessions_map: HashMap<String, (bool, Vec<Pane>)> = HashMap::new();
 
-            // Walk up the parent chain (max 100 iterations to prevent infinite loops)
-            while current > 1 && visited.len() < 100 {
-                if visited.contains(&current) {
-                    break; // Cycle detected
-                }
-                visited.insert(current);
+        for line in stdout.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() >= 7 {
+                let session_name = parts[0].to_string();
+                let attached = parts[1] == "1";
+                let pane_id = parts[2].to_string();
+                let pane_index: usize = parts[3].parse().unwrap_or(0);
+                let current_path = PathBuf::from(parts[4]);
+                let window_index: usize = parts[5].parse().unwrap_or(0);
+                let window_name = parts[6].to_string();
 
-                if pane_pid_set.contains(&current) {
-                    panes_with_claude.insert(current);
-                    break;
-                }
+                // Detect AI tool from pane content
+                let detected_tool = Self::capture_pane(&pane_id, 15, true)
+                    .ok()
+                    .and_then(|content| detect_tool(&content));
 
-                // Move to parent
-                if let Some(&ppid) = parent_map.get(&current) {
-                    current = ppid;
-                } else {
-                    break;
-                }
+                let pane = Pane {
+                    id: pane_id,
+                    pane_index,
+                    window_index,
+                    window_name,
+                    current_path,
+                    detected_tool,
+                    git_context: None,
+                };
+
+                sessions_map
+                    .entry(session_name)
+                    .or_insert_with(|| (attached, Vec::new()))
+                    .1
+                    .push(pane);
             }
         }
 
-        panes_with_claude
+        let mut sessions: Vec<Session> = sessions_map
+            .into_iter()
+            .map(|(name, (attached, mut panes))| {
+                panes.sort_by(|a, b| {
+                    a.window_index
+                        .cmp(&b.window_index)
+                        .then_with(|| a.pane_index.cmp(&b.pane_index))
+                });
+                Session {
+                    name,
+                    attached,
+                    panes,
+                }
+            })
+            .collect();
+
+        sessions.sort_by(|a, b| {
+            b.attached
+                .cmp(&a.attached)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
+        Ok(sessions)
     }
 
     /// Capture the last N lines of a pane's content
-    ///
-    /// If `strip_empty` is true, empty lines are filtered out before taking the last N.
-    /// This is useful for status detection. For preview display, use `strip_empty: false`
-    /// to preserve the visual layout.
-    ///
-    /// ANSI escape sequences are always included - the UI handles rendering them.
     pub fn capture_pane(pane_id: &str, lines: usize, strip_empty: bool) -> Result<String> {
         let output = Command::new("tmux")
             .args([
                 "capture-pane",
                 "-t",
                 pane_id,
-                "-p", // Print to stdout
-                "-J", // Join wrapped lines
-                "-e", // Include escape sequences
+                "-p",
+                "-J",
+                "-e",
             ])
             .output()
             .context("Failed to capture pane")?;
@@ -350,22 +254,17 @@ impl Tmux {
         let content = String::from_utf8_lossy(&output.stdout);
 
         if strip_empty {
-            // Filter out empty lines, then get last N (for status detection)
             let non_empty: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
             let start = non_empty.len().saturating_sub(lines);
             let last_lines = &non_empty[start..];
             Ok(last_lines.join("\n"))
         } else {
-            // Preserve internal empty lines but trim trailing ones (for preview display)
             let all_lines: Vec<&str> = content.lines().collect();
-
-            // Find last non-empty line
             let last_non_empty = all_lines
                 .iter()
                 .rposition(|l| !l.trim().is_empty())
                 .map(|i| i + 1)
                 .unwrap_or(0);
-
             let trimmed = &all_lines[..last_non_empty];
             let start = trimmed.len().saturating_sub(lines);
             let last_lines = &trimmed[start..];
@@ -373,7 +272,7 @@ impl Tmux {
         }
     }
 
-    /// Switch the current client to a specific pane (target format: session:window.pane)
+    /// Switch the current client to a specific pane
     pub fn switch_to_pane(target: &str) -> Result<()> {
         let status = Command::new("tmux")
             .args(["switch-client", "-t", target])
@@ -401,7 +300,6 @@ impl Tmux {
         }
 
         if start_claude {
-            // Send claude command to the new session
             let _ = Command::new("tmux")
                 .args(["send-keys", "-t", name, "claude", "Enter"])
                 .status();
@@ -438,7 +336,7 @@ impl Tmux {
         Ok(())
     }
 
-    /// Get the current pane target (session:window.pane format)
+    /// Get the current pane target
     pub fn current_pane() -> Result<Option<String>> {
         let output = Command::new("tmux")
             .args([
