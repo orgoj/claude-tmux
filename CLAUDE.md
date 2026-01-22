@@ -128,6 +128,9 @@ tmux list-panes -t session:window
 - TUI testing: use tmux automation (send-keys + sleep + capture-pane), not manual attach
 - recursive capture: watch for claude-tmux capturing its own pane (shows "mirror effect")
 - ratatui: use Clear widget at frame level for complete cleanup
+- **code review before commit is mandatory** - use superpowers:requesting-code-review skill, then Task tool with superpowers:code-reviewer subagent
+- **review template requires**: BASE_SHA, HEAD_SHA, what was implemented, verification status
+- **commit only after**: review approval with "APPROVED FOR COMPLETION" status
 
 ### Debug Workflow
 
@@ -245,8 +248,14 @@ render_session_preview() → show N boxes side-by-side
 - user prefers complete documents over incremental validation - once design is clear, write full artifact
 - **READ CLAUDE.md thoroughly at session start** - most corrections are already documented
 - always check existing infrastructure first: scripts/, CLAUDE.md sections, tmux config before creating new solutions
-- **user communicates in Czech** - interpret requests like "vyber z TODO", "neni lepsi zmenit plan primo?" correctly
-- **user prefers direct action** - when user asks "neni lepsi...?" they want immediate course correction, not justification
+- **user communicates in Czech** - interpret specific patterns accurately:
+  - "ja to nechci videt" = stop showing proposals, switch to direct action mode
+  - "neni lepsi...?" = immediate course correction needed, not justification
+  - "chapes?" = user asking if I understand (not user's agreement)
+  - "nejsou dulezite?" = rhetorical question, those things ARE important
+  - "to tam neni pro srandu" = this exists for critical reasons, don't delete
+- **user prefers direct action** - when explicitly requested, skip proposals and modify files directly
+- **Critical Lessons sections are sacred** - NEVER delete or minimize these sections, earned through painful debugging
 - **plan quality standards**: comprehensive execution details, link to source docs, include architectural reasoning, realistic effort estimates
 - **review before implementation** - architectural analysis prevents hours of rework and preserves proper design
 
@@ -254,8 +263,48 @@ render_session_preview() → show N boxes side-by-side
 
 **superpowers:brainstorming:**
 - User feedback: "Present design in sections" step can be too rigid
-- Adapt presentation to user preference: if user says they understand ("chapes"), skip to writing complete document
+- Adapt presentation to user preference based on context and user responses
 - Note: External skill cannot be edited, documented here as project observation
+
+## Ralph Loop Autonomous Refactoring
+
+**When to use Ralph Loop:**
+- Multi-step refactoring with 3+ related tasks
+- Systematic code elimination or consolidation
+- Tasks requiring iteration and self-correction
+
+**Ralph Loop prompt structure (in TODO.md or similar):**
+```markdown
+# PROMPT: [Task Name]
+
+**OBJECTIVE**: [Clear goal]
+
+**YOUR MISSION**: [What to do iteratively]
+
+## Task Progress Tracking
+- [ ] Task #1: Description
+- [ ] Task #2: Description
+...
+
+## Critical Lessons & Requirements
+[Must-follow rules from previous debugging]
+
+## Testing Checklist
+[Verification steps]
+
+## COMPLETION CRITERIA
+When ALL true, output `<promise>TAG</promise>`:
+- [ ] All tasks completed
+- [ ] All tests passing
+- [ ] Code review approved
+```
+
+**Launch Ralph Loop:**
+```bash
+/ralph-loop:ralph-loop "@TODO.md" --completion-promise "REFACTOR-COMPLETE" --max-iterations 50
+```
+
+**Pattern:** Works autonomously through checklist, uses TodoWrite for progress tracking, outputs completion promise when criteria met.
 
 ## Project Context
 
@@ -272,6 +321,8 @@ render_session_preview() → show N boxes side-by-side
 3. ✅ Review `docs/code-review-tmux-duplication.md` for known issues
 4. ✅ Verify test sessions exist: `./scripts/setup-multi-test.sh`
 5. ✅ Build release: `cargo build --release`
+6. ✅ Review global CLAUDE.md rules (tool selection, grep vs bash grep, relative paths)
+7. ✅ Check if Ralph Loop is appropriate (3+ related tasks = yes)
 
 **During development:**
 
@@ -280,6 +331,8 @@ render_session_preview() → show N boxes side-by-side
 3. ✅ Add visible debug to UI, not just files
 4. ✅ Test with ct-multi (5 windows), not just ct-test (1 window)
 5. ✅ Use `./scripts/reload-test.sh` for testing, never kill sessions
+6. ✅ NEVER delete Critical Lessons sections without explicit user approval
+7. ✅ Mark todos completed IMMEDIATELY after each task (not batched)
 
 **Before claiming done:**
 
@@ -288,6 +341,8 @@ render_session_preview() → show N boxes side-by-side
 3. ✅ Build release and test again
 4. ✅ Update relevant docs/plans with findings
 5. ✅ Run `cargo clippy` and fix warnings
+6. ✅ Run code review skill (superpowers:requesting-code-review)
+7. ✅ Commit only after review approval
 
 <!-- BEGIN FLOW-NEXT -->
 ## Flow-Next

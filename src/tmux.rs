@@ -151,14 +151,15 @@ impl Tmux {
 
     /// Capture the last N lines of a pane's content
     pub fn capture_pane(pane_id: &str, lines: usize, strip_empty: bool) -> Result<String> {
+        // Plain text capture (no -e flag = no ANSI escape sequences)
+        // This prevents overflow when displaying content from large panes in small preview boxes
         let output = Command::new("tmux")
             .args([
                 "capture-pane",
                 "-t",
                 pane_id,
-                "-p",
-                "-J",
-                "-e",
+                "-p",  // print to stdout
+                "-J",  // join wrapped lines
             ])
             .output()
             .context("Failed to capture pane")?;

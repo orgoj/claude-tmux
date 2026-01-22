@@ -336,7 +336,7 @@ impl App {
 
         match &self.selected {
             Some(Selection::Session(session_name)) => {
-                // For session selection, populate the cache if needed
+                // For session selection, capture session panes directly (no caching)
                 let session_name = session_name.clone();
                 self.get_or_capture_session_panes(&session_name);
                 // Clear preview_content since session preview uses different rendering
@@ -363,25 +363,9 @@ impl App {
 
         let pane_id = self.selected_pane().map(|sp| sp.pane.id.clone());
 
+        // Capture pane content directly - no caching (tmux is fast, cache causes stale content issues)
         self.preview_content = pane_id.and_then(|id| {
-            // Check cache first
-            if let Some(cached) = self.pane_content_cache.get(&id) {
-                return Some(cached.content.clone());
-            }
-
-            // Cache miss - capture and store
-            if let Ok(content) = Tmux::capture_pane(&id, PREVIEW_LINES, false) {
-                self.pane_content_cache.insert(
-                    id.clone(),
-                    PaneContentCache {
-                        content: content.clone(),
-                        captured_at: std::time::Instant::now(),
-                    },
-                );
-                Some(content)
-            } else {
-                None
-            }
+            Tmux::capture_pane(&id, PREVIEW_LINES, false).ok()
         });
     }
 
@@ -389,12 +373,7 @@ impl App {
     pub fn get_or_capture_session_panes(&mut self, session_name: &str) {
         use std::time::Instant;
 
-        // Check if already cached
-        if self.session_preview_cache.contains_key(session_name) {
-            return;
-        }
-
-        // Capture panes
+        // Always capture fresh data (no caching - tmux is fast, cache causes stale content)
         match Tmux::capture_session_panes(session_name) {
             Ok(panes) => {
                 self.session_preview_cache.insert(
@@ -408,7 +387,7 @@ impl App {
             Err(e) => {
                 // Log error but don't crash
                 eprintln!("Failed to capture session {}: {}", session_name, e);
-                // Insert empty cache entry to avoid repeated failures
+                // Insert empty data to show error state
                 self.session_preview_cache.insert(
                     session_name.to_string(),
                     SessionPreviewData {
@@ -463,8 +442,7 @@ impl App {
             self.clear_all_session_caches();
         }
 
-        // Clear pane content cache to force re-capture on next view
-        self.pane_content_cache.clear();
+        // No need to clear caches - we always fetch fresh data now
 
         if self.refresh_sessions() {
             self.message = Some("Refreshed".to_string());

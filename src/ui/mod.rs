@@ -24,9 +24,6 @@ use crate::session::SelectedPane;
 pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
 
-    // Clear entire frame first to prevent any stale content
-    frame.render_widget(Clear, area);
-
     // Calculate preview height (roughly 50% of available space, min 8, max 20 lines)
     let available_height = area.height.saturating_sub(4); // minus header, status, footer
     let preview_height = (available_height * 50 / 100).clamp(8, 20);
@@ -613,6 +610,9 @@ fn render_pane_box(frame: &mut Frame, pane: &crate::session::Pane, area: Rect, _
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    // Clear inner area to prevent stale content
+    frame.render_widget(Clear, inner);
+
     // Prepare content (trim + take last N lines)
     let max_lines = inner.height as usize;
     let content = pane.content.as_deref().unwrap_or("");
@@ -640,7 +640,7 @@ fn render_pane_box(frame: &mut Frame, pane: &crate::session::Pane, area: Rect, _
 }
 
 fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
-    // Clear the entire preview area first to prevent stale content
+    // Clear preview area to prevent stale content
     frame.render_widget(Clear, area);
 
     // Draw separator lines at top and bottom
@@ -672,6 +672,13 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
         height: area.height.saturating_sub(2),
     };
 
+    // CRITICAL: Fill entire content area with blank lines to clear stale content
+    let blank_lines: Vec<Line> = (0..content_area.height)
+        .map(|_| Line::from(" ".repeat(content_area.width as usize)))
+        .collect();
+    let blank_fill = Paragraph::new(blank_lines);
+    frame.render_widget(blank_fill, content_area);
+
     // Dispatch based on selection type
     match &app.selected {
         Some(crate::app::Selection::Session(session_name)) => {
@@ -693,20 +700,20 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
         }
     };
 
-    // Parse ANSI escape sequences into styled ratatui Text
-    let styled_text = match content.into_text() {
-        Ok(text) => text,
-        Err(_) => {
-            // Fallback to plain text if parsing fails
-            Text::raw(content)
-        }
-    };
+    // Use plain text (no ANSI parsing needed since we capture without -e flag)
+    let all_lines: Vec<&str> = content.lines().collect();
 
     // Take only the last N lines that fit in the content area
     let available_lines = content_area.height as usize;
-    let total_lines = styled_text.lines.len();
-    let start = total_lines.saturating_sub(available_lines);
-    let visible_lines: Vec<Line> = styled_text.lines.into_iter().skip(start).collect();
+    let start = all_lines.len().saturating_sub(available_lines);
+    let visible_lines: Vec<Line> = all_lines[start..]
+        .iter()
+        .map(|&line| {
+            // Truncate each line to fit width (unicode-safe)
+            let truncated: String = line.chars().take(content_area.width as usize).collect();
+            Line::from(truncated)
+        })
+        .collect();
 
     let preview = Paragraph::new(visible_lines);
     frame.render_widget(preview, content_area);

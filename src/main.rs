@@ -28,6 +28,9 @@ fn main() -> Result<()> {
     let backend = CrosstermBackend::new(stdout());
     let mut terminal = Terminal::new(backend)?;
 
+    // CRITICAL: Clear terminal at startup to remove stale content from alternate screen buffer
+    terminal.clear()?;
+
     // Run the app
     let result = run(&mut terminal);
 
