@@ -221,20 +221,22 @@ impl Tmux {
 
     /// Capture all panes in a session for multi-pane preview
     pub fn capture_session_panes(session_name: &str) -> Result<Vec<crate::app::PaneCapture>> {
-        // List all panes in the session
+        // List all windows in the session (not just panes in active window!)
+        // list-panes -t session returns only active window panes
+        // list-windows -t session returns all windows with their main pane IDs
         let output = Command::new("tmux")
             .args([
-                "list-panes",
+                "list-windows",
                 "-t",
                 session_name,
                 "-F",
-                "#{pane_id}\t#{window_index}\t#{pane_index}\t#{window_name}",
+                "#{window_index}\t#{window_name}\t#{pane_id}",
             ])
             .output()
-            .context("Failed to list panes in session")?;
+            .context("Failed to list windows in session")?;
 
         if !output.status.success() {
-            anyhow::bail!("Failed to list panes for session {}", session_name);
+            anyhow::bail!("Failed to list windows for session {}", session_name);
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -242,19 +244,18 @@ impl Tmux {
 
         for line in stdout.lines() {
             let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 4 {
-                let pane_id = parts[0].to_string();
-                let window_index = parts[1].parse().unwrap_or(0);
-                let pane_index = parts[2].parse().unwrap_or(0);
-                let window_name = parts[3].to_string();
+            if parts.len() >= 3 {
+                let window_index = parts[0].parse().unwrap_or(0);
+                let window_name = parts[1].to_string();
+                let pane_id = parts[2].to_string();
 
-                // Capture content for this pane
+                // Capture content for this window's main pane
                 let content = Self::capture_pane_content(&pane_id)?;
 
                 panes.push(crate::app::PaneCapture {
                     pane_id,
                     window_index,
-                    pane_index,
+                    pane_index: 0, // Main pane of each window
                     window_name,
                     content,
                 });

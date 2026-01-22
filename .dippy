@@ -2,7 +2,13 @@ allow cargo build *
 
 allow ./scripts/reload-test.sh
 allow ./scripts/start-test-session.sh
+allow ./scripts/setup-multi-test.sh
 
 allow tmux capture-pane -t ct-test *
 allow tmux send-keys -t ct-test *
 allow tmux display-message -t ct-test *
+allow tmux list-sessions *
+allow tmux list-panes *
+allow tmux list-windows *
+
+allow tee ./tmp/*

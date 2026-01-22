@@ -9,6 +9,58 @@
 - build release version for testing
 - Rust strings: NEVER use byte slicing &str[..n], always use .chars().take(n).collect() for unicode safety
 - think through algorithms practically: verify with concrete examples, don't assume operations preserve counts/properties
+- temporary files: use ./tmp/ in project, never system /tmp/ (gets auto-deleted)
+- bash commands: relative paths MUST start with ./ (hook requirement)
+
+### CRITICAL: tmux Command Specifics
+
+**ALWAYS verify tmux commands return what you expect!**
+
+```bash
+# WRONG - returns only ACTIVE window panes:
+tmux list-panes -t session
+
+# CORRECT - returns ALL windows in session:
+tmux list-windows -t session -F "#{window_index}\t#{window_name}\t#{pane_id}"
+
+# For all panes across ALL sessions:
+tmux list-panes -a -F "#{session_name}\t#{pane_id}\t..."
+
+# For all panes in ONE window:
+tmux list-panes -t session:window
+```
+
+**Lesson:** `list-panes -t session` is scoped to active window ONLY! Use `list-windows` to get all windows.
+
+### Code Duplication - ZERO TOLERANCE
+
+- **NO duplicate tmux command calls** - consolidate into single source of truth
+- **NO duplicate data structures** for same concept (Pane vs PaneCapture)
+- **NO duplicate capture methods** - ONE method with options
+- See `docs/code-review-tmux-duplication.md` for identified issues
+- Refactoring plan: unified `fetch_tree()` method with filters
+
+### Common Pitfalls
+
+**1. Assuming tmux command behavior without testing:**
+- ❌ WRONG: Assume `list-panes -t session` returns all panes
+- ✅ CORRECT: Test manually first, verify actual output
+
+**2. Implementing from memory/assumptions:**
+- ❌ WRONG: "I think list-panes should work"
+- ✅ CORRECT: Research current tmux docs, test commands
+
+**3. Debug with file writes only:**
+- ❌ WRONG: Write debug to files, hope they get created
+- ✅ CORRECT: Add visible debug to UI (status bar), files are backup
+
+**4. Not checking for duplications:**
+- ❌ WRONG: Add new method because "it's easier"
+- ✅ CORRECT: Check if similar method exists, consolidate
+
+**5. Testing in wrong environment:**
+- ❌ WRONG: Test ct-test (1 window) expecting multi-window behavior
+- ✅ CORRECT: Use ct-multi (5 windows) for session preview tests
 
 ## Git
 
@@ -17,6 +69,9 @@
 
 ## Testing
 
+- **NEVER claim completion without runtime verification** - visual verification mandatory for UI features
+- **testing is implementer's responsibility** - NEVER ask user to test your work
+- test manually when automation is unstable - create comprehensive test procedures
 - **NEVER kill test sessions!** Use scripts to reload, not kill and recreate
 - test sessions: `ct-test` (main TUI test), `ct-multi` (multi-window test)
 - test scripts:
@@ -30,9 +85,114 @@
 - TUI testing: use tmux automation (send-keys + sleep + capture-pane), not manual attach
 - recursive capture: watch for claude-tmux capturing its own pane (shows "mirror effect")
 - ratatui: use Clear widget at frame level for complete cleanup
-- Ralph Loop: use for iterative implementation with completion promises
+
+### Debug Workflow
+
+**When UI doesn't behave as expected:**
+
+1. **Add visible debug to status bar** (not just file writes):
+   ```rust
+   // In render_status_bar(), add to parts:
+   if let Some(sel) = &app.selected {
+       parts.push(format!("SEL:{:?}", sel));
+   }
+   ```
+
+2. **Test actual tmux commands manually**:
+   ```bash
+   # Verify what command ACTUALLY returns:
+   tmux list-windows -t ct-multi | wc -l
+   tmux list-panes -t ct-multi | wc -l
+   ```
+
+3. **Use debug files in ./tmp/** (not /tmp/):
+   ```rust
+   let _ = OpenOptions::new()
+       .create(true).write(true).truncate(true)
+       .open("./tmp/debug.txt")
+       .and_then(|mut f| writeln!(f, "value: {:?}", value));
+   ```
+
+4. **Check cache state** - caches may hold stale data after code changes:
+   - Session preview cache persists across reloads
+   - Use 'R' key to force refresh
+   - Or clear cache on navigation/selection change
+
+5. **Navigation testing**:
+   ```bash
+   # Navigate and check selection after each step
+   tmux send-keys -t ct-test "j" && sleep 0.5 && cat ./tmp/debug.txt
+   ```
+
+### Systematic Debugging Workflow
+
+**When investigating bugs, ALWAYS use this process** (from superpowers:systematic-debugging skill):
+
+1. **Phase 1: Root Cause Investigation**
+   - Gather evidence: What is broken? What works?
+   - Test assumptions: Verify command behavior manually
+   - Build timeline: When did it break? What changed?
+
+2. **Phase 2: Pattern Analysis**
+   - Compare working vs broken states
+   - Identify differences
+   - Test in correct environment (ct-multi for multi-window features)
+
+3. **Phase 3: Single Hypothesis**
+   - One testable hypothesis only
+   - Predict specific outcome
+   - Design minimal test
+
+4. **Phase 4: Implementation**
+   - Minimal fix targeting root cause
+   - Verify fix in production environment
+   - Document findings
+
+**Anti-pattern:** Random fixes, implementation-first mindset, assuming behavior without testing.
 
 ## Architecture
+
+### Code Structure
+
+**src/tmux.rs** - tmux command wrappers
+- `list_sessions()` - get all sessions with panes (calls `list-panes -a`)
+- `capture_session_panes(session)` - get windows for session preview (calls `list-windows`)
+- `capture_pane(id, lines, strip)` - get pane content
+- **CRITICAL**: Multiple methods fetch overlapping data - see code-review doc for duplication issues
+
+**src/app/mod.rs** - application state
+- `App` struct - holds sessions, selection, caches
+- `session_preview_cache` - caches window captures for multi-pane preview
+- `update_preview()` - triggers preview refresh based on selection
+- Navigation: `select_next()`, `select_prev()` - update `app.selected`
+
+**src/ui/mod.rs** - rendering
+- `render()` - main entry, calls all sub-renders
+- `render_session_list()` - tree view with sessions/panes
+- `render_preview()` - dispatches to session or single-pane preview
+- `render_session_preview()` - multi-window side-by-side boxes
+- `render_pane_box()` - single window box in multi-pane view
+
+**src/session.rs** - data structures
+- `Session { name, attached, panes }`
+- `Pane { id, window_index, current_path, detected_tool, git_context }`
+- NOTE: Missing Window abstraction - sessions have flat pane list
+
+### Data Flow
+
+```
+list_sessions() → Vec<Session>
+  ↓ (on selection change)
+update_preview()
+  ↓ (if Session selected)
+get_or_capture_session_panes() → cache or fetch
+  ↓
+capture_session_panes() → tmux list-windows → Vec<PaneCapture>
+  ↓
+render_session_preview() → show N boxes side-by-side
+```
+
+### Design Principles
 
 - prefer content-based detection over process-based detection
 - trait-based extensibility for tool detectors (Claude, Gemini, Aider, etc.)
@@ -40,6 +200,7 @@
 ## Documentation
 
 - user prefers complete documents over incremental validation - once design is clear, write full artifact
+- **READ CLAUDE.md thoroughly at session start** - most corrections are already documented
 - always check existing infrastructure first: scripts/, CLAUDE.md sections, tmux config before creating new solutions
 
 ## External Skills Feedback
@@ -54,3 +215,29 @@
 - Fork origin: mickaelperrin/claude-tmux (remote: origin)
 - Ultimate original: nielsgroen/claude-tmux (remote: nielsgroen)
 - Tree view design: docs/plans/2026-01-22-session-tree-design.md
+
+## Quick Start Checklist
+
+**Before starting ANY work:**
+
+1. ✅ Read this CLAUDE.md completely
+2. ✅ Check `docs/` for existing plans/designs
+3. ✅ Review `docs/code-review-tmux-duplication.md` for known issues
+4. ✅ Verify test sessions exist: `./scripts/setup-multi-test.sh`
+5. ✅ Build release: `cargo build --release`
+
+**During development:**
+
+1. ✅ Test tmux commands manually BEFORE coding
+2. ✅ Check for duplicate methods BEFORE adding new ones
+3. ✅ Add visible debug to UI, not just files
+4. ✅ Test with ct-multi (5 windows), not just ct-test (1 window)
+5. ✅ Use `./scripts/reload-test.sh` for testing, never kill sessions
+
+**Before claiming done:**
+
+1. ✅ Visual verification in actual TUI
+2. ✅ Remove ALL debug code
+3. ✅ Build release and test again
+4. ✅ Update relevant docs/plans with findings
+5. ✅ Run `cargo clippy` and fix warnings

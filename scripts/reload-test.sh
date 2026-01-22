@@ -2,13 +2,17 @@
 # Reload claude-tmux in ct-test session
 SESSION="ct-test"
 
-# Kill any running process (Ctrl+C)
+# Kill any running process with multiple Ctrl+C
 tmux send-keys -t "$SESSION" C-c
-sleep 0.2
+sleep 0.3
+tmux send-keys -t "$SESSION" C-c
+sleep 0.3
+tmux send-keys -t "$SESSION" C-c
+sleep 0.3
 
-# Clear any input on the line (Ctrl+U)
-tmux send-keys -t "$SESSION" C-u
-sleep 0.1
+# Reset terminal to fix any corruption
+tmux send-keys -t "$SESSION" 'reset' Enter
+sleep 1
 
 # Start claude-tmux
 tmux send-keys -t "$SESSION" './target/release/claude-tmux' Enter
