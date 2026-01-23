@@ -15,3 +15,6 @@ allow tmux has-session *
 allow tee ./tmp/*
 
 allow .flow/bin/flowctl *
+
+deny-redirect * "Redirect only allowed to ./tmp/*"
+allow-redirect ./tmp/*

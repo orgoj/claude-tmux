@@ -1,4 +1,6 @@
-# claude-tmux Project
+# tmuxclai Project
+
+Universal AI-powered tmux control center for managing multiple AI agents (Claude, Gemini, Pi, and more).
 
 ## Development
 
@@ -104,6 +106,11 @@ tmux list-panes -t session:window
   2. Different architectural layer (backend capture vs UI formatting)
   3. Dynamic parameters from later context (terminal height)
   4. Different concern (capture raw content vs format for display)
+
+**7. Over-engineering when simplicity works:**
+- ❌ WRONG: Fix complex cache invalidation logic
+- ✅ CORRECT: Remove caching if it's not needed (tmux is fast)
+- User prefers removing complexity over fixing it
 
 ## Git
 
@@ -254,6 +261,7 @@ render_session_preview() → show N boxes side-by-side
   - "chapes?" = user asking if I understand (not user's agreement)
   - "nejsou dulezite?" = rhetorical question, those things ARE important
   - "to tam neni pro srandu" = this exists for critical reasons, don't delete
+  - **when user explains root cause clearly, act on it immediately** - don't continue rigid debugging process while ignoring their direct explanation
 - **user prefers direct action** - when explicitly requested, skip proposals and modify files directly
 - **Critical Lessons sections are sacred** - NEVER delete or minimize these sections, earned through painful debugging
 - **plan quality standards**: comprehensive execution details, link to source docs, include architectural reasoning, realistic effort estimates
@@ -308,9 +316,15 @@ When ALL true, output `<promise>TAG</promise>`:
 
 ## Project Context
 
-- Fork origin: mickaelperrin/claude-tmux (remote: origin)
-- Ultimate original: nielsgroen/claude-tmux (remote: nielsgroen)
+**tmuxclai** - Universal AI-powered tmux control center
+
+- **Origins**: Inspired by nielsgroen/claude-tmux and mickaelperrin/claude-tmux fork
+- **Divergence**: Now a completely separate project with multi-AI vision
+- **Repository**: https://github.com/orgoj/tmuxclai
+- **Vision**: See IDEAS.md for complete roadmap
 - Tree view design: docs/plans/2026-01-22-session-tree-design.md
+
+This project has diverged significantly from claude-tmux. We maintain no backward compatibility and pursue a clean slate architecture focused on universal AI agent control.
 
 ## Quick Start Checklist
 

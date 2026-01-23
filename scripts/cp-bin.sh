@@ -1,9 +1,9 @@
 #!/bin/bash
-# Script to install claude-tmux binary to ~/bin after approval
+# Script to install tmuxclai binary to ~/bin after approval
 set -e
 
-SOURCE="target/release/claude-tmux"
-DEST="$HOME/bin/claude-tmux"
+SOURCE="target/release/tmuxclai"
+DEST="$HOME/bin/tmuxclai"
 
 if [ ! -f "$SOURCE" ]; then
     echo "Error: $SOURCE not found. Run 'cargo build --release' first."

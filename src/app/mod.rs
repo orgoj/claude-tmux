@@ -1110,10 +1110,10 @@ impl App {
     /// Start the rename flow (renames the session)
     pub fn start_rename(&mut self) {
         self.clear_messages();
-        if let Some(sp) = self.selected_pane() {
+        if let Some(Selection::Session(session_name)) = &self.selected {
             self.mode = Mode::Rename {
-                old_name: sp.session.name.clone(),
-                new_name: sp.session.name.clone(),
+                old_name: session_name.clone(),
+                new_name: session_name.clone(),
             };
         }
     }
