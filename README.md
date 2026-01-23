@@ -1,8 +1,14 @@
 # tmuxclai
 
-> Universal AI-powered tmux control center
+> ⚠️ **ARCHIVED PROJECT**
 
-**tmuxclai** is a highly configurable terminal user interface for managing multiple AI agents (Claude Code, Gemini, Pi, and more) across tmux sessions. Born from the need to control diverse AI workflows from a single, powerful interface.
+**This project is archived.** Development has moved to a fork of [tmuxcc](https://github.com/kkharji/tmuxcc), which already implements many of the features envisioned for tmuxclai.
+
+---
+
+## Original Vision
+
+**tmuxclai** was intended to be a highly configurable terminal user interface for managing multiple AI agents (Claude Code, Gemini, Pi, and more) across tmux sessions. Born from the need to control diverse AI workflows from a single, powerful interface.
 
 ## Vision
 
@@ -169,11 +175,13 @@ See [CLAUDE.md](CLAUDE.md) for complete development guidelines.
 
 ## Contributing
 
-This is currently a personal project in active development. The architecture is evolving rapidly as we work toward the full vision in IDEAS.md.
+**This project is archived.** No further development is planned here.
 
-If you're interested in the project's direction or want to contribute ideas, feel free to open an issue or discussion.
+For contributions to the successor project, see [tmuxcc](https://github.com/kkharji/tmuxcc).
 
-## Roadmap
+## Original Roadmap
+
+The following features were planned but development has moved to tmuxcc:
 
 - [ ] Multi-AI detector support (Gemini, Pi, Aider)
 - [ ] Configurable command pipelines
@@ -183,7 +191,7 @@ If you're interested in the project's direction or want to contribute ideas, fee
 - [ ] Integrated AI processing workflows
 - [ ] Standalone panel mode
 
-See [IDEAS.md](IDEAS.md) for the complete vision.
+See [IDEAS.md](IDEAS.md) for the complete original vision.
 
 ## Dependencies
 
@@ -198,17 +206,16 @@ AGPL-3.0-only
 
 ---
 
-## Origins & Inspiration
+## Origins & Why Archived
 
 **tmuxclai** was born from [claude-tmux](https://github.com/nielsgroen/claude-tmux) by Niels Groeneveld, which provided the initial concept of a TUI for managing Claude Code sessions. The [mickaelperrin fork](https://github.com/mickaelperrin/claude-tmux) contributed improved pane architecture and fast startup optimizations.
 
-This project has diverged significantly from its origins, evolving into a universal AI control center with a much broader vision. We're grateful for the foundation those projects provided as our starting point.
+During the rename and planning phase, we discovered [tmuxcc](https://github.com/kkharji/tmuxcc), which already implements many of the features we had envisioned:
+- Multi-AI support and extensibility
+- Advanced tmux integration
+- Configurable architecture
+- Active development
 
-**Key differences from original claude-tmux:**
-- Multi-AI support (not Claude-specific)
-- Universal control center vision
-- Highly configurable architecture
-- No backward compatibility (clean slate design)
-- Focus on extensibility and customization
+Rather than reinventing the wheel, development has moved to a fork of tmuxcc. This repository is preserved for reference and learning purposes.
 
-If you're looking for a lightweight Claude-specific tool, check out the original projects above. If you want a powerful, configurable multi-AI command center, you're in the right place.
+**If you're looking for a powerful tmux AI control center, check out [tmuxcc](https://github.com/kkharji/tmuxcc).**
